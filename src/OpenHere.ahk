@@ -72,6 +72,7 @@ SHELL_PROCESSES := [
 ; ---- state
 gSeen := Map()          ; hwnd -> true (already handled)
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
+gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
 gRules := Map()         ; "notepad.exe" -> "cursor" | "never" | "monitor:N"
 gEnabled := true
 gPlacement := "center"
@@ -581,14 +582,20 @@ RectsOverlap(a, b, margin := 8) {
 ; Oldest window that has not been touched lately. Browsers are only split by
 ; browsers; other apps never take a browser's space.
 FindSplitTarget(occ, isBrowser, wa) {
+    global gSplitAt
     minArea := 0.08 * (wa.right - wa.left) * (wa.bottom - wa.top)
+    eligible(w) {
+        if (!isBrowser && w.isBrowser)              ; other apps never split a browser
+            return false
+        if (w.hwnd = WinExist("A"))
+            return false
+        if (gSplitAt.Has(w.hwnd) && A_TickCount - gSplitAt[w.hwnd] < 30000)
+            return false
+        return (w.r - w.l) * (w.b - w.t) >= minArea
+    }
     best := 0
     for w in occ {
-        if (!isBrowser && w.isBrowser)              ; other apps never split a browser
-            continue
-        if (w.hwnd = WinExist("A"))
-            continue
-        if ((w.r - w.l) * (w.b - w.t) < minArea)
+        if !eligible(w)
             continue
         if !best || w.lastActive < best.lastActive
             best := w
@@ -597,13 +604,8 @@ FindSplitTarget(occ, isBrowser, wa) {
         ; prefer a browser as the split partner, but accept a non-browser if
         ; there is no browser on this monitor
         for w in occ {
-            if !w.isBrowser
-                continue
-            if (w.hwnd = WinExist("A"))
-                continue
-            if ((w.r - w.l) * (w.b - w.t) < minArea)
-                continue
-            return w
+            if (w.isBrowser && eligible(w))
+                return w
         }
     }
     return best
@@ -845,6 +847,7 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
         ; Otherwise split the oldest untouched eligible window in half.
         target := FindSplitTarget(occ, isBrowser, wa)
         if (target) {
+            gSplitAt[target.hwnd] := A_TickCount
             tw := target.r - target.l, th := target.b - target.t
             if (tw >= th) {
                 half := tw // 2
@@ -1080,7 +1083,13 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     Log("new window " hwnd " (" proc " / " WinGetClass(hwnd) ") rule=" rule)
     desired := MoveToMonitor(hwnd, targetMon, isRetry)
     if (desired != "none") {
-        kind := IsObject(desired) && desired.Has("kind") ? desired.kind : "cell"
+        kind := "cell"
+        if IsObject(desired) {
+            if desired.HasOwnProp("kind")
+                kind := desired.kind
+        } else if (desired = "") {
+            kind := "maximized"
+        }
         ; Cell placements are usually undone by apps restoring geometry, so
         ; hold them. Split placements get a shorter hold. Small/overlap
         ; fallbacks are left alone — re-asserting them is the "keeps bumping"
