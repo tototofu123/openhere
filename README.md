@@ -37,6 +37,13 @@ Requirements: Windows 10/11. No admin rights. Nothing is installed; the only cha
 ```
 
   The grid is derived from the *ratio* of existing windows (work area only — taskbar excluded); an empty monitor starts with a default 2×2 grid. The target monitor is always the one your **cursor is on** (or a `monitor:N` rule). Per-app rules still win. A maximized newborn is snapped into a free cell too. Toggle tiling any time: tray → **Snap into empty space**, or `placement=snap|center` in the ini.
+
+  **When the monitor is full**, OpenHere does not drop a new window on top of the others:
+
+  - up to **9 windows** on a monitor, a new window splits the oldest window that was not recently focused, in half. Browsers are only split by other browsers — other apps never take a browser's space.
+  - if nothing can be split, the new window goes into the first empty gap at about **1/8 of the monitor's area**, with a gap around every existing window so their title-bar buttons stay clear.
+  - past 9 windows, OpenHere switches to the overlapping fallback.
+  - Split and small-window placements are not re-asserted, so the window stays where it was put instead of bouncing while an app restores its own geometry.
 - **Preserves state** — maximized windows re-maximize on the target monitor; fullscreen borderless windows are moved whole; owned dialogs (Save As…) keep following their parent app.
 - **Fights back gracefully** — apps that restore their own saved geometry on startup (browsers, Office) get re-asserted a few times, then OpenHere concedes and you can pin them with a rule.
 - **Respects the shell** — taskbar, Start, search, Action Center, IME and XAML content-island ghosts are never touched.

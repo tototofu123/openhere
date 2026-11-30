@@ -50,6 +50,11 @@ SW_MAXIMIZE := 3
 RUN_KEY := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME := "OpenHere"
 
+; ---- crowded-viewport rules
+MAX_WINDOWS := 9        ; beyond this, fall back to the overlapping mechanism
+BROWSER_PROCS := ["chrome.exe", "msedge.exe", "firefox.exe", "opera.exe",
+                  "brave.exe", "vivaldi.exe", "iron.exe", "chromium.exe"]
+
 ; ---- windows that ARE the shell (taskbar, start, search,
 ; ---- action center, IME). Never managed, never moved.
 SHELL_CLASSES := [
@@ -66,6 +71,7 @@ SHELL_PROCESSES := [
 
 ; ---- state
 gSeen := Map()          ; hwnd -> true (already handled)
+gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gRules := Map()         ; "notepad.exe" -> "cursor" | "never" | "monitor:N"
 gEnabled := true
 gPlacement := "center"
@@ -537,7 +543,10 @@ CollectOccupied(targetMon, excludeHwnd, wa) {
             continue
         if ((r - l) * (b - t) < 0.08 * waW * waH)  ; tiny widgets don't dictate layout
             continue
-        occ.Push({hwnd: hwnd, l: l, t: t, r: r, b: b})
+        proc := StrLower(WinGetProcessName(hwnd))
+        occ.Push({hwnd: hwnd, l: l, t: t, r: r, b: b, proc: proc,
+                  isBrowser: IsBrowserProc(proc),
+                  lastActive: gLastActive.Has(hwnd) ? gLastActive[hwnd] : 0})
     }
     return occ
 }
@@ -554,6 +563,93 @@ CellOccupied(cell, occ) {
         }
     }
     return false
+}
+
+IsBrowserProc(proc) {
+    global BROWSER_PROCS
+    for p in BROWSER_PROCS
+        if (proc = p)
+            return true
+    return false
+}
+
+RectsOverlap(a, b, margin := 8) {
+    return (a.l < b.r + margin && a.r > b.l - margin
+         && a.t < b.b + margin && a.b > b.t - margin)
+}
+
+; Oldest window that has not been touched lately. Browsers are only split by
+; browsers; other apps never take a browser's space.
+FindSplitTarget(occ, isBrowser, wa) {
+    minArea := 0.08 * (wa.right - wa.left) * (wa.bottom - wa.top)
+    best := 0
+    for w in occ {
+        if (!isBrowser && w.isBrowser)              ; other apps never split a browser
+            continue
+        if (w.hwnd = WinExist("A"))
+            continue
+        if ((w.r - w.l) * (w.b - w.t) < minArea)
+            continue
+        if !best || w.lastActive < best.lastActive
+            best := w
+    }
+    if (isBrowser && best && !best.isBrowser) {
+        ; prefer a browser as the split partner, but accept a non-browser if
+        ; there is no browser on this monitor
+        for w in occ {
+            if !w.isBrowser
+                continue
+            if (w.hwnd = WinExist("A"))
+                continue
+            if ((w.r - w.l) * (w.b - w.t) < minArea)
+                continue
+            return w
+        }
+    }
+    return best
+}
+
+; A small, readable window: about 1/8 of the monitor's area. Try that size
+; first, then 1/4, in the first gap that avoids every existing window and its
+; title-bar buttons. If nothing fits, pick the position with the least overlap.
+FindSmallSpot(wa, obstacles) {
+    landscape := (wa.right - wa.left >= wa.bottom - wa.top)
+    for div in [3, 4] {
+        ww := Max(320, (wa.right - wa.left) // div)
+        wh := Max(240, (wa.bottom - wa.top) // div)
+        spanX := wa.right - wa.left - ww
+        spanY := wa.bottom - wa.top - wh
+        best := 0, bestCover := 0
+        Loop 13 {
+            ix := A_Index - 1
+            Loop 13 {
+                iy := A_Index - 1
+                c := landscape ? ix : iy
+                r := landscape ? iy : ix
+                x := wa.left + Round(c * spanX / 12)
+                y := wa.top + Round(r * spanY / 12)
+                cand := {l: x, t: y, r: x + ww, b: y + wh}
+                cover := 0
+                for w in obstacles {
+                    ol := Max(x, w.l), ot := Max(y, w.t)
+                    orr := Min(x + ww, w.r), ob := Min(y + wh, w.b)
+                    if (orr > ol && ob > ot)
+                        cover += (orr - ol) * (ob - ot)
+                }
+                if (cover = 0)
+                    return cand
+                if (!best || cover < bestCover) {
+                    best := cand
+                    bestCover := cover
+                }
+            }
+        }
+        if (div = 3) {
+            bestThird := best
+            thirdCover := bestCover
+        }
+    }
+    return (bestThird && thirdCover <= bestCover) ? bestThird : best
 }
 
 ; ------------------------------------------------------------
@@ -710,21 +806,65 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
         return "none"
     }
 
-    ; snap: fill the next free slot if the monitor knows its layout
+    ; snap: fill the next free slot, otherwise apply crowded-viewport rules
     if (gPlacement = "snap") {
-        occ := CollectOccupied(targetMon, hwnd, wa)
-        grid := DetectGrid(occ, wa)
-        Log("snap check " hwnd ": occ=" occ.Length " grid=" GridName(grid)
+        proc := StrLower(WinGetProcessName(hwnd))
+        isBrowser := IsBrowserProc(proc)
+        occAll := CollectOccupied(targetMon, hwnd, wa)
+        occ := occAll
+        if !isBrowser {
+            occ := []
+            for w in occAll
+                if !w.isBrowser
+                    occ.Push(w)
+        }
+        ; Every window is an obstacle, including browsers — a non-browser app
+        ; just may not SPLIT a browser, it still must not land on top of one.
+        grid := DetectGrid(occAll, wa)
+        Log("snap check " hwnd ": occ=" occAll.Length " eligible=" occ.Length
+            " grid=" GridName(grid) " browser=" isBrowser
             " viewport=" (wa.right - wa.left >= wa.bottom - wa.top ? "horizontal" : "vertical"))
         if (grid != "") {
             for cell in GridCells(grid, wa) {
-                if !CellOccupied(cell, occ) {
+                if !CellOccupied(cell, occAll) {
                     SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
                     Log("snapped " hwnd " into " GridName(grid) " free cell")
-                    return {l: cell.l, t: cell.t, r: cell.r, b: cell.b}
+                    return {l: cell.l, t: cell.t, r: cell.r, b: cell.b, kind: "cell"}
                 }
             }
         }
+
+        ; No free cell. Past the window limit, use the overlapping mechanism.
+        if (occAll.Length >= MAX_WINDOWS) {
+            spot := FindSmallSpot(wa, occAll)
+            SetWindowPosRect(hwnd, spot.l, spot.t, spot.r - spot.l, spot.b - spot.t, false)
+            Log("crowded (" occAll.Length " windows) — overlapping small window at " spot.l "," spot.t)
+            return {l: spot.l, t: spot.t, r: spot.r, b: spot.b, kind: "overlap"}
+        }
+
+        ; Otherwise split the oldest untouched eligible window in half.
+        target := FindSplitTarget(occ, isBrowser, wa)
+        if (target) {
+            tw := target.r - target.l, th := target.b - target.t
+            if (tw >= th) {
+                half := tw // 2
+                SetWindowPosRect(target.hwnd, target.l, target.t, half, th)
+                spot := {l: target.l + half, t: target.t, r: target.r, b: target.b}
+            } else {
+                half := th // 2
+                SetWindowPosRect(target.hwnd, target.l, target.t, tw, half)
+                spot := {l: target.l, t: target.t + half, r: target.r, b: target.b}
+            }
+            SetWindowPosRect(hwnd, spot.l, spot.t, spot.r - spot.l, spot.b - spot.t, false)
+            Log("crowded — split " target.hwnd " with " hwnd " into " spot.l "," spot.t)
+            return {l: spot.l, t: spot.t, r: spot.r, b: spot.b, kind: "split"}
+        }
+
+        ; Nothing eligible to split: small, non-overlapping window.
+        spot := FindSmallSpot(wa, occAll)
+        SetWindowPosRect(hwnd, spot.l, spot.t, spot.r - spot.l, spot.b - spot.t, false)
+        Log("crowded — small fallback at " spot.l "," spot.t)
+        return {l: spot.l, t: spot.t, r: spot.r, b: spot.b, kind: "small"}
     }
 
     ; normal window: center in the target work area
@@ -785,8 +925,15 @@ QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 
 }
 
 Watchdog() {
-    global gPending
+    global gPending, gLastActive
     MaintainGroups()
+    fg := WinExist("A")
+    if (fg && fg != A_ScriptHwnd)
+        gLastActive[fg] := A_TickCount
+    if (gLastActive.Count > 400)
+        for h in gLastActive.Clone()
+            if !DllCall("IsWindow", "ptr", h)
+                gLastActive.Delete(h)
     if (gPending.Length = 0)
         return
     now := A_TickCount
@@ -933,14 +1080,20 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     Log("new window " hwnd " (" proc " / " WinGetClass(hwnd) ") rule=" rule)
     desired := MoveToMonitor(hwnd, targetMon, isRetry)
     if (desired != "none") {
-        ScheduleReassert(hwnd, targetMon, 6, desired)
-        if (desired != "") {
+        kind := IsObject(desired) && desired.Has("kind") ? desired.kind : "cell"
+        ; Cell placements are usually undone by apps restoring geometry, so
+        ; hold them. Split placements get a shorter hold. Small/overlap
+        ; fallbacks are left alone — re-asserting them is the "keeps bumping"
+        ; behaviour the user sees on a full monitor.
+        if (kind = "cell")
+            ScheduleReassert(hwnd, targetMon, 6, desired)
+        else if (kind = "split")
+            ScheduleReassert(hwnd, targetMon, 3, desired)
+        if (kind = "cell") {
             QueueDeferred(hwnd, "tidy", targetMon,,, 1400)
-            ; a window moved across monitors without activation keeps its
-            ; taskbar button on the old taskbar — gentle activation fixes it
-            if (gActivateOnMove && !wasOnTarget)
-                QueueDeferred(hwnd, "activate",,,, 350)
         }
+        if (desired != "" && gActivateOnMove && !wasOnTarget)
+            QueueDeferred(hwnd, "activate",,,, 350)
     }
 }
 
