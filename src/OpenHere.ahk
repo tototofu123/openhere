@@ -1225,7 +1225,9 @@ DragWatch() {
 ShowDragOverlay(cell) {
     global gDragOverlay
     if !gDragOverlay {
-        gDragOverlay := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000")
+        ; -DPIScale keeps x/y/w/h in physical pixels, matching the cell rects
+        ; on a mixed-DPI monitor without the overlay drifting away from it.
+        gDragOverlay := Gui("-DPIScale +AlwaysOnTop -Caption +ToolWindow +E0x08000000")
         gDragOverlay.BackColor := "00A0E9"
         WinSetTransparent(80, gDragOverlay)
     }
