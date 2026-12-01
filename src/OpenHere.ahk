@@ -471,8 +471,12 @@ AxisBoundaries(vals) {
     return [0, 1]
 }
 
-DefaultGrid() {
-    return {cols: [0, 0.5, 1], rows: [0, 0.5, 1]}
+DefaultGrid(wa) {
+    ; Thirds are the default: three full-height columns on a landscape
+    ; monitor, three full-width rows on a vertical one.
+    if (wa.bottom - wa.top > wa.right - wa.left)
+        return {cols: [0, 1], rows: [0, 1/3, 2/3, 1]}
+    return {cols: [0, 1/3, 2/3, 1], rows: [0, 1]}
 }
 
 DetectGrid(occ, wa) {
@@ -480,7 +484,7 @@ DetectGrid(occ, wa) {
     if (waW <= 0 || waH <= 0)
         return ""
     if (occ.Length = 0)
-        return DefaultGrid()
+        return DefaultGrid(wa)
     xs := [], ys := []
     hasWide := false, hasTall := false
     for w in occ {
@@ -513,7 +517,11 @@ DetectGrid(occ, wa) {
         ys := []
     cols := AxisBoundaries(xs), rows := AxisBoundaries(ys)
     if (cols.Length = 2 && rows.Length = 2)    ; nothing to divide -> default grid
-        return DefaultGrid()
+        return DefaultGrid(wa)
+    ; On a vertical monitor with no wide window, keep full-width thirds as the
+    ; layout instead of turning two half-width tiles into a 2x2 quarter grid.
+    if (waH > waW && !hasWide)
+        return DefaultGrid(wa)
     return {cols: cols, rows: rows}
 }
 
