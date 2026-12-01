@@ -613,19 +613,18 @@ CellOccupied(cell, occ) {
 ; Walk the parent-process chain to tell whether this window came from a
 ; coding agent. Playwright browsers and test terminals are children of the
 ; agent's node/python process, so they inherit an agent ancestor.
-AgentProcessInfo(pid, &parent, &name) {
+AgentProcessInfo(pid) {
     h := DllCall("CreateToolhelp32Snapshot", "uint", 0x2, "uint", 0, "ptr")
     if (h = -1 || h = 0)
         return false
     pe := Buffer(568, 0)
     NumPut("UInt", 568, pe, 0)
-    found := false
+    result := false
     if DllCall("Process32FirstW", "ptr", h, "ptr", pe) {
         Loop {
             if (NumGet(pe, 8, "UInt") = pid) {
-                parent := NumGet(pe, 32, "UInt")
-                name := StrGet(pe.Ptr + 44, 260, "UTF-16")
-                found := true
+                result := {parent: NumGet(pe, 32, "UInt"),
+                           name: StrGet(pe.Ptr + 44, 260, "UTF-16")}
                 break
             }
             if !DllCall("Process32NextW", "ptr", h, "ptr", pe)
@@ -633,7 +632,7 @@ AgentProcessInfo(pid, &parent, &name) {
         }
     }
     DllCall("CloseHandle", "ptr", h)
-    return found
+    return result
 }
 
 ; Permission prompts and "extract file" style dialogs must stay visible —
@@ -655,15 +654,15 @@ IsAgentWindow(hwnd) {
     if !pid
         return false
     Loop 10 {
-        parent := 0, name := ""
-        if !AgentProcessInfo(pid, parent, name)
+        info := AgentProcessInfo(pid)
+        if !info
             return false
         for p in gAgentProcs
-            if (StrLower(name) = p)
+            if (StrLower(info.name) = p)
                 return true
-        if (!parent || parent = pid)
+        if (!info.parent || info.parent = pid)
             return false
-        pid := parent
+        pid := info.parent
     }
     return false
 }
