@@ -472,11 +472,11 @@ AxisBoundaries(vals) {
 }
 
 DefaultGrid(wa) {
-    ; Thirds are the default: three full-height columns on a landscape
-    ; monitor, three full-width rows on a vertical one.
+    ; Vertical monitors: three full-width rows (TL, TR, BL rows).
+    ; Horizontal monitors: a 2x2 of halves (TL, BL, TR, BR fill order).
     if (wa.bottom - wa.top > wa.right - wa.left)
         return {cols: [0, 1], rows: [0, 1/3, 2/3, 1]}
-    return {cols: [0, 1/3, 2/3, 1], rows: [0, 1]}
+    return {cols: [0, 0.5, 1], rows: [0, 0.5, 1]}
 }
 
 DetectGrid(occ, wa) {
