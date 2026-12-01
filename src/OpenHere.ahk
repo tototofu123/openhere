@@ -73,6 +73,11 @@ SHELL_PROCESSES := [
 gSeen := Map()          ; hwnd -> true (already handled)
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
+
+; ---- agent-launched windows (issue #1)
+gAgentQuiet := true
+gAgentProcs := []
+gAgentCmdFile := ""
 gRules := Map()         ; "notepad.exe" -> "cursor" | "never" | "monitor:N"
 gEnabled := true
 gPlacement := "center"
@@ -145,6 +150,13 @@ enabled_hotkey=^!o
 ;                foreground = only while a member is the active window
 bar_visibility=always
 
+[agent]
+; windows launched by a coding agent (Playwright browsers, test terminals)
+; are placed out of the way and put behind the active window
+quiet=1
+; ancestor process names that identify an agent's child processes
+procs=opencode.exe,perihel.exe,codex.exe,claude.exe,node.exe,python.exe,python3.exe,aider.exe
+
 [media]
 ; extra process names treated as media players (comma-separated):
 ; a monitor where one covers 70%+ is protected from new windows
@@ -191,6 +203,17 @@ LoadConfig() {
     gBarVisibility := IniRead(path, "grouping", "bar_visibility", "always")
     gActivateOnMove := IniRead(path, "general", "activate_on_move", "1") = "1"
     gRunAtStartup := IniRead(path, "general", "run_at_startup", "1") = "1"
+    gAgentQuiet := IniRead(path, "agent", "quiet", "1") = "1"
+    gAgentProcs := []
+    for p in StrSplit(IniRead(path, "agent", "procs", ""), ",", " \t") {
+        p := StrLower(Trim(p))
+        if p != ""
+            gAgentProcs.Push(p)
+    }
+    if gAgentProcs.Length = 0
+        gAgentProcs := ["opencode.exe", "perihel.exe", "codex.exe", "claude.exe",
+                        "node.exe", "python.exe", "python3.exe", "aider.exe"]
+    gAgentCmdFile := A_ScriptDir "\openhere.agent.cmd"
 
     gRules := Map()
     ; parse [rules] from the file directly: IniRead cannot return a
@@ -459,23 +482,35 @@ DetectGrid(occ, wa) {
     if (occ.Length = 0)
         return DefaultGrid()
     xs := [], ys := []
+    hasWide := false, hasTall := false
     for w in occ {
         lf := SnapFrac((w.l - wa.left) / waW), rf := SnapFrac((w.r - wa.left) / waW)
         tf := SnapFrac((w.t - wa.top) / waH),  bf := SnapFrac((w.b - wa.top) / waH)
         if (lf < 0 || rf < 0 || tf < 0 || bf < 0 || rf <= lf || bf <= tf)
             continue
         fw := rf - lf, fh := bf - tf
-        if (fh >= 0.75) {                       ; full-height window -> column boundaries
+        if (fw >= 0.60)                          ; wide window dominates the layout
+            hasWide := true
+        if (fh >= 0.60)                          ; tall window dominates the layout
+            hasTall := true
+        if (fh >= 0.60) {                        ; full-height -> column boundaries
             xs.Push(lf), xs.Push(rf)
         }
-        if (fw >= 0.75) {                       ; full-width window -> row boundaries
+        if (fw >= 0.60) {                        ; full-width -> row boundaries
             ys.Push(tf), ys.Push(bf)
         }
-        if (fw < 0.75 && fh < 0.75) {           ; quarter-ish -> both boundaries
+        if (fw < 0.60 && fh < 0.60) {            ; small tile -> both boundaries
             xs.Push(lf), xs.Push(rf)
             ys.Push(tf), ys.Push(bf)
         }
     }
+    ; A wide window means the monitor is organised in rows. Drop the column
+    ; boundaries so the bottom 1/3 stays a full-width row instead of becoming
+    ; a 1/6 cell in a 2x3 grid.
+    if (hasWide && !hasTall)
+        xs := []
+    else if (hasTall && !hasWide)
+        ys := []
     cols := AxisBoundaries(xs), rows := AxisBoundaries(ys)
     if (cols.Length = 2 && rows.Length = 2)    ; nothing to divide -> default grid
         return DefaultGrid()
@@ -573,6 +608,146 @@ CellOccupied(cell, occ) {
         }
     }
     return false
+}
+
+; Walk the parent-process chain to tell whether this window came from a
+; coding agent. Playwright browsers and test terminals are children of the
+; agent's node/python process, so they inherit an agent ancestor.
+AgentProcessInfo(pid, &parent, &name) {
+    h := DllCall("CreateToolhelp32Snapshot", "uint", 0x2, "uint", 0, "ptr")
+    if (h = -1 || h = 0)
+        return false
+    pe := Buffer(568, 0)
+    NumPut("UInt", 568, pe, 0)
+    found := false
+    if DllCall("Process32FirstW", "ptr", h, "ptr", pe) {
+        Loop {
+            if (NumGet(pe, 8, "UInt") = pid) {
+                parent := NumGet(pe, 32, "UInt")
+                name := StrGet(pe.Ptr + 44, 260, "UTF-16")
+                found := true
+                break
+            }
+            if !DllCall("Process32NextW", "ptr", h, "ptr", pe)
+                break
+        }
+    }
+    DllCall("CloseHandle", "ptr", h)
+    return found
+}
+
+; Permission prompts and "extract file" style dialogs must stay visible —
+; they are owned popups, not test windows the agent opened on purpose.
+IsPopupDialog(hwnd) {
+    if DllCall("GetWindow", "ptr", hwnd, "uint", GW_OWNER, "ptr")
+        return true
+    if (WinGetClass(hwnd) = "#32770")
+        return true
+    if DllCall("GetWindowTextLengthW", "ptr", hwnd, "int") = 0
+        return true
+    return false
+}
+
+IsAgentWindow(hwnd) {
+    global gAgentProcs
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "ptr", &pid, "uint")
+    if !pid
+        return false
+    Loop 10 {
+        parent := 0, name := ""
+        if !AgentProcessInfo(pid, parent, name)
+            return false
+        for p in gAgentProcs
+            if (StrLower(name) = p)
+                return true
+        if (!parent || parent = pid)
+            return false
+        pid := parent
+    }
+    return false
+}
+
+MonitorIndexFromHandle(hMon) {
+    mi := Buffer(40, 0)
+    NumPut("UInt", 40, mi, 0)
+    DllCall("GetMonitorInfoW", "ptr", hMon, "ptr", mi, "ptr")
+    Loop MonitorGetCount() {
+        MonitorGet(A_Index, &l, &t, &r, &b)
+        if (NumGet(mi, 4, "Int") = l && NumGet(mi, 8, "Int") = t
+            && NumGet(mi, 12, "Int") = r && NumGet(mi, 16, "Int") = b)
+            return A_Index
+    }
+    return 1
+}
+
+LeastCrowdedMonitor() {
+    counts := Map()
+    Loop MonitorGetCount()
+        counts[A_Index] := 0
+    for h in WinGetList() {
+        if !DllCall("IsWindowVisible", "ptr", h, "int")
+            continue
+        cls := WinGetClass(h)
+        if (cls = "Shell_TrayWnd" || cls = "Shell_SecondaryTrayWnd"
+            || cls = "Progman" || cls = "WorkerW" || cls = "CEF-OSC-WIDGET")
+            continue
+        idx := MonitorIndexFromHandle(DllCall("MonitorFromWindow", "ptr", h, "uint", 2, "ptr"))
+        counts[idx] := counts[idx] + 1
+    }
+    best := 1
+    for idx, n in counts
+        if (n < counts[best])
+            best := idx
+    MonitorGet(best, &l, &t, &r, &b)
+    return DllCall("MonitorFromPoint", "int64", (((t + b) // 2) << 32) | (((l + r) // 2) & 0xFFFFFFFF),
+                   "uint", 2, "ptr")
+}
+
+; Put an agent window somewhere it will not distract: small, on the least
+; crowded monitor, behind the active window, and with no activation.
+QuietAgentWindow(hwnd, mon) {
+    wa := MonitorWorkArea(mon)
+    occ := CollectOccupied(mon, hwnd, wa)
+    spot := FindSmallSpot(wa, occ)
+    SetWindowPosRect(hwnd, spot.l, spot.t, spot.r - spot.l, spot.b - spot.t, false)
+    DllCall("SetWindowPos", "ptr", hwnd, "ptr", 1,   ; HWND_BOTTOM
+            "int", 0, "int", 0, "int", 0, "int", 0,
+            "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+    Log("agent window " hwnd " (" WinGetProcessName(hwnd) ") placed quietly on " Hex(mon))
+}
+
+; Agents can write commands here, e.g. "quiet off", "bottom Chrome", "top Chrome".
+PollAgentCommands() {
+    global gAgentCmdFile, gAgentQuiet
+    if (!gAgentCmdFile || !FileExist(gAgentCmdFile))
+        return
+    content := FileRead(gAgentCmdFile)
+    try FileDelete(gAgentCmdFile)
+    Loop Parse, content, "`n", "`r" {
+        line := Trim(A_LoopField)
+        if (line = "")
+            continue
+        sp := InStr(line, " ")
+        cmd := StrLower(sp ? SubStr(line, 1, sp - 1) : line)
+        arg := sp ? Trim(SubStr(line, sp + 1)) : ""
+        if (cmd = "quiet") {
+            gAgentQuiet := !(StrLower(arg) = "off")
+            Log("agent quiet mode = " gAgentQuiet)
+        } else if (cmd = "bottom" || cmd = "top") {
+            if (arg = "")
+                continue
+            for h in WinGetList() {
+                if !DllCall("IsWindowVisible", "ptr", h, "int")
+                    continue
+                if !InStr(StrLower(WinGetTitle(h)), StrLower(arg))
+                    continue
+                DllCall("SetWindowPos", "ptr", h, "ptr", (cmd = "bottom") ? 1 : 0,
+                        "int", 0, "int", 0, "int", 0, "int", 0,
+                        "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+            }
+        }
+    }
 }
 
 IsBrowserProc(proc) {
@@ -939,6 +1114,7 @@ QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 
 Watchdog() {
     global gPending, gLastActive, gDragActive
     MaintainGroups()
+    PollAgentCommands()
     fg := WinExist("A")
     if (fg && fg != A_ScriptHwnd)
         gLastActive[fg] := A_TickCount
@@ -1183,6 +1359,10 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         return
 
     wasOnTarget := (MonitorFromHwnd(hwnd) = targetMon)
+    if (gAgentQuiet && !IsPopupDialog(hwnd) && IsAgentWindow(hwnd)) {
+        QuietAgentWindow(hwnd, LeastCrowdedMonitor())
+        return
+    }
     if MonitorProtected(targetMon, hwnd) {
         ; A fullscreen game/video must not be covered by a snapped app — but
         ; leaving the window completely alone lets Windows open it on ANY
