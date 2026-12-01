@@ -82,6 +82,15 @@ gLogPath := ""
 gHookCallback := 0      ; keep referenced or the hook dies
 gPending := []          ; deferred re-checks / re-asserts (watchdog queue)
 
+; ---- live drag tracking (issues #2 and #3)
+gDragHwnd := 0
+gDragRect := 0
+gDragActive := false
+gDragCell := 0
+gDragMon := 0
+gDragOverlay := 0
+gDragLastCellKey := ""
+
 ; ---- grouping (idea: like agent-bus rooms — a name, members, one speaker)
 gGroups := []           ; live groups: {members, active, cell, gui, shown, offset, needRender}
 gGroupMode := false     ; grouping mode on = click windows to select
@@ -928,7 +937,7 @@ QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 
 }
 
 Watchdog() {
-    global gPending, gLastActive
+    global gPending, gLastActive, gDragActive
     MaintainGroups()
     fg := WinExist("A")
     if (fg && fg != A_ScriptHwnd)
@@ -946,6 +955,12 @@ Watchdog() {
             remaining.Push(item)
             continue
         }
+        ; A live drag must not be fought by placement work — that is the lag
+        ; and the "keeps moving back" behaviour while dragging across monitors.
+        if (gDragActive && (item.kind = "reassert" || item.kind = "tidy")) {
+            remaining.Push(item)
+            continue
+        }
         if (item.kind = "retry") {
             HandleWindow(item.hwnd, true, false, item.attempt)
         } else if (item.kind = "tidy") {
@@ -959,6 +974,121 @@ Watchdog() {
         }
     }
     gPending := remaining
+}
+
+; ------------------------------------------------------------
+; Live drag awareness. While the user drags a window, no re-assert or
+; tidy runs. On release, the window is snapped into the empty cell it
+; was dropped over. This removes cross-monitor drag lag and makes it
+; possible to refill a cell after another window was closed.
+; ------------------------------------------------------------
+DragWatch() {
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragOverlay, gDragLastCellKey
+    if !GetKeyState("LButton", "P") {
+        if gDragHwnd
+            FinishDrag()
+        return
+    }
+
+    if !gDragHwnd {
+        h := DllCall("GetForegroundWindow", "ptr")
+        if !h || !DllCall("IsWindow", "ptr", h)
+            return
+        if (h = A_ScriptHwnd)
+            return
+        rc := WindowRect(h)
+        MouseGetPos &mx, &my
+        ; only start tracking when the press is on the title bar
+        if (my < rc.top || my > rc.top + 36 || mx < rc.left || mx > rc.right)
+            return
+        gDragHwnd := h
+        gDragRect := rc
+        gDragActive := false
+        gDragCell := 0
+        return
+    }
+
+    if !DllCall("IsWindow", "ptr", gDragHwnd) {
+        CancelDrag()
+        return
+    }
+    rc := WindowRect(gDragHwnd)
+    if (!gDragActive && (Abs(rc.left - gDragRect.left) > 6 || Abs(rc.top - gDragRect.top) > 6))
+        gDragActive := true
+    if !gDragActive
+        return
+
+    MouseGetPos &mx, &my
+    mon := MonitorFromPointPacked(mx, my)
+    wa := MonitorWorkArea(mon)
+    occ := CollectOccupied(mon, gDragHwnd, wa)
+    grid := DetectGrid(occ, wa)
+    found := 0
+    if (grid != "") {
+        for cell in GridCells(grid, wa) {
+            if (mx >= cell.l && mx < cell.r && my >= cell.t && my < cell.b
+                && !CellOccupied(cell, occ)) {
+                found := cell
+                break
+            }
+        }
+    }
+    if !found {
+        HideDragOverlay()
+        gDragCell := 0
+        return
+    }
+    gDragCell := found
+    gDragMon := mon
+    key := mon "-" found.l "-" found.t
+    if (key != gDragLastCellKey) {
+        gDragLastCellKey := key
+        ShowDragOverlay(found)
+    }
+}
+
+ShowDragOverlay(cell) {
+    global gDragOverlay
+    if !gDragOverlay {
+        gDragOverlay := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000")
+        gDragOverlay.BackColor := "00A0E9"
+        WinSetTransparent(80, gDragOverlay)
+    }
+    gDragOverlay.Show("x" cell.l " y" cell.t " w" (cell.r - cell.l) " h" (cell.b - cell.t) " NA")
+}
+
+HideDragOverlay() {
+    global gDragOverlay, gDragLastCellKey
+    if gDragOverlay
+        gDragOverlay.Hide()
+    gDragLastCellKey := ""
+}
+
+FinishDrag() {
+    global gDragHwnd, gDragActive, gDragCell, gDragMon, gPending
+    if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
+        cell := gDragCell
+        SetWindowPosRect(gDragHwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
+        Log("drag: snapped " gDragHwnd " into free cell on " Hex(gDragMon))
+        remaining := []
+        for item in gPending {
+            if (item.hwnd = gDragHwnd && (item.kind = "reassert" || item.kind = "tidy"))
+                continue
+            remaining.Push(item)
+        }
+        gPending := remaining
+    }
+    CancelDrag()
+}
+
+CancelDrag() {
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragLastCellKey
+    HideDragOverlay()
+    gDragHwnd := 0
+    gDragRect := 0
+    gDragActive := false
+    gDragCell := 0
+    gDragMon := 0
 }
 
 Reassert(hwnd, targetMon, attempt, desired) {
@@ -1285,6 +1415,7 @@ BuildTray()
 CoordMode "Mouse", "Screen"   ; v2 defaults to Client-relative — placement needs screen coords
 Persistent()   ; v2: tray-only scripts exit when startup ends unless marked persistent
 SetTimer(Watchdog, 400)   ; drains the deferred re-check / re-assert queue + group upkeep
+SetTimer(DragWatch, 60)   ; track live drags, suspend placement, snap on drop
 WarmupSeen()   ; never treat the windows you already had as "new" on launch
 SetTimer(SweepNewWindows, 700)   ; hook fallback: catch windows the hook missed
 RegisterHotkeys()
