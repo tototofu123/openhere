@@ -651,7 +651,7 @@ IsPopupDialog(hwnd) {
 IsAgentWindow(hwnd) {
     global gAgentProcs
     pid := 0
-    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "ptr", &pid, "uint")
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
     if !pid
         return false
     Loop 10 {
