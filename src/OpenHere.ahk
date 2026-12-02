@@ -73,6 +73,8 @@ SHELL_PROCESSES := [
 gSeen := Map()          ; hwnd -> true (already handled)
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
+gMaxState := Map()      ; hwnd -> {mm, full, mon, desired} for windows we placed
+gRestoreGuard := Map()  ; hwnd -> tick when OpenHere itself restored the window
 
 ; ---- agent-launched windows (issue #1)
 gAgentQuiet := true
@@ -425,58 +427,92 @@ IsManageableWindow(hwnd, isRetry := false, &transientRej := false, fromHook := f
 }
 
 ; ------------------------------------------------------------
-; Ratio-based tiling across every monitor.
+; The slot ladder.
 ;
-; A grid is described by column/row boundaries expressed as FRACTIONS
-; of the cursor monitor's work area — nothing is hard-coded in pixels.
-; Existing windows tell us the fractions (half / third / quarter);
-; an empty monitor starts from a default 2x2 grid.
+; Every monitor is tiled with a grid whose boundaries are FRACTIONS of
+; that monitor's work area — nothing is hard-coded in pixels. Which
+; ladder the monitor uses depends on its shape:
 ;
-; Fill order is decided by the monitor's aspect ratio (the viewport
-; under the cursor):
+;   horizontal screen: two halves (left, right) -> 2x2 -> 2x3 -> 3x3
+;                      slots: 2, 4, 6, 9
+;   vertical screen:   three thirds (top, middle, bottom) -> 2x3 -> 3x3
+;                      slots: 3, 6, 9
+;
+; With nothing on a monitor the first rung is used: halves filled left
+; to right on a horizontal screen, thirds filled top to bottom on a
+; vertical one. Later windows fill free slots of the rung that fits what
+; is already there; when that rung is full the crowded splitter deepens
+; it (split the left window on a horizontal screen, the top one on a
+; vertical screen, subject to the browser rule).
+;
+; Fill order follows the monitor's aspect ratio:
 ;   horizontal / landscape -> column-major: TL, BL, TR, BR
 ;   vertical / portrait    -> row-major:    TL, TR, BL, BR
 ; ------------------------------------------------------------
-SnapFrac(v) {
-    ; nearest "nice" fraction, or -1 when v isn't close to one
-    static fracs := [0.0, 0.25, 1/3, 0.5, 2/3, 0.75, 1.0]
-    best := -1, bestD := 0.045
-    for f in fracs {
-        d := Abs(v - f)
-        if (d < bestD) {
-            bestD := d
-            best := f
-        }
-    }
-    return best
+LadderRungs(wa) {
+    if (wa.bottom - wa.top > wa.right - wa.left)
+        return [
+            {cols: [0, 1],           rows: [0, 1/3, 2/3, 1]},
+            {cols: [0, 0.5, 1],      rows: [0, 1/3, 2/3, 1]},
+            {cols: [0, 1/3, 2/3, 1], rows: [0, 1/3, 2/3, 1]}]
+    return [
+        {cols: [0, 0.5, 1], rows: [0, 1]},
+        {cols: [0, 0.5, 1], rows: [0, 0.5, 1]},
+        {cols: [0, 0.5, 1], rows: [0, 1/3, 2/3, 1]},
+        {cols: [0, 1/3, 2/3, 1], rows: [0, 1/3, 2/3, 1]}]
 }
 
-AxisBoundaries(vals) {
-    ; promote a detected fraction to a full, even grid on that axis
-    third := false, quarter := false, half := false
-    for v in vals {
-        if (Abs(v - 1/3) < 0.01 || Abs(v - 2/3) < 0.01)
-            third := true
-        else if (Abs(v - 0.25) < 0.01 || Abs(v - 0.75) < 0.01)
-            quarter := true
-        else if (Abs(v - 0.5) < 0.01)
-            half := true
-    }
-    if (third)
-        return [0, 1/3, 2/3, 1]
-    if (quarter)
-        return [0, 0.25, 0.5, 0.75, 1]
-    if (half)
-        return [0, 0.5, 1]
-    return [0, 1]
+GridSlots(grid) {
+    return (grid.cols.Length - 1) * (grid.rows.Length - 1)
 }
 
 DefaultGrid(wa) {
-    ; Vertical monitors: three full-width rows (TL, TR, BL rows).
-    ; Horizontal monitors: a 2x2 of halves (TL, BL, TR, BR fill order).
-    if (wa.bottom - wa.top > wa.right - wa.left)
-        return {cols: [0, 1], rows: [0, 1/3, 2/3, 1]}
-    return {cols: [0, 0.5, 1], rows: [0, 0.5, 1]}
+    ; first rung: horizontal -> two halves left to right, vertical -> thirds
+    return LadderRungs(wa)[1]
+}
+
+; A window belongs to a grid when all four edges sit on grid boundaries.
+; It may span several cells — a full-width PDF is a perfect fit for a
+; 2x3 or 3x3 grid and should not collapse that grid back to one column.
+WindowFitsGrid(w, cells) {
+    for x in [w.l, w.r] {
+        found := false
+        for cell in cells {
+            if (Abs(x - cell.l) <= 7 || Abs(x - cell.r) <= 7) {
+                found := true
+                break
+            }
+        }
+        if !found
+            return false
+    }
+    for y in [w.t, w.b] {
+        found := false
+        for cell in cells {
+            if (Abs(y - cell.t) <= 7 || Abs(y - cell.b) <= 7) {
+                found := true
+                break
+            }
+        }
+        if !found
+            return false
+    }
+    return true
+}
+
+; The rung that best explains the windows already on screen. More aligned
+; windows win; a coarser rung wins ties; a rung with room wins last.
+RungScore(rung, wa, occ) {
+    cells := GridCells(rung, wa)
+    aligned := 0
+    for w in occ
+        if WindowFitsGrid(w, cells)
+            aligned++
+    free := 0
+    for cell in cells
+        if !CellOccupied(cell, occ)
+            free++
+    return aligned * 1000 - GridSlots(rung) * 100 + free
 }
 
 DetectGrid(occ, wa) {
@@ -485,44 +521,16 @@ DetectGrid(occ, wa) {
         return ""
     if (occ.Length = 0)
         return DefaultGrid(wa)
-    xs := [], ys := []
-    hasWide := false, hasTall := false
-    for w in occ {
-        lf := SnapFrac((w.l - wa.left) / waW), rf := SnapFrac((w.r - wa.left) / waW)
-        tf := SnapFrac((w.t - wa.top) / waH),  bf := SnapFrac((w.b - wa.top) / waH)
-        if (lf < 0 || rf < 0 || tf < 0 || bf < 0 || rf <= lf || bf <= tf)
-            continue
-        fw := rf - lf, fh := bf - tf
-        if (fw >= 0.60)                          ; wide window dominates the layout
-            hasWide := true
-        if (fh >= 0.60)                          ; tall window dominates the layout
-            hasTall := true
-        if (fh >= 0.60) {                        ; full-height -> column boundaries
-            xs.Push(lf), xs.Push(rf)
-        }
-        if (fw >= 0.60) {                        ; full-width -> row boundaries
-            ys.Push(tf), ys.Push(bf)
-        }
-        if (fw < 0.60 && fh < 0.60) {            ; small tile -> both boundaries
-            xs.Push(lf), xs.Push(rf)
-            ys.Push(tf), ys.Push(bf)
+    rungs := LadderRungs(wa)
+    best := rungs[1], bestScore := -99999
+    for rung in rungs {
+        score := RungScore(rung, wa, occ)
+        if (score > bestScore) {
+            bestScore := score
+            best := rung
         }
     }
-    ; A wide window means the monitor is organised in rows. Drop the column
-    ; boundaries so the bottom 1/3 stays a full-width row instead of becoming
-    ; a 1/6 cell in a 2x3 grid.
-    if (hasWide && !hasTall)
-        xs := []
-    else if (hasTall && !hasWide)
-        ys := []
-    cols := AxisBoundaries(xs), rows := AxisBoundaries(ys)
-    if (cols.Length = 2 && rows.Length = 2)    ; nothing to divide -> default grid
-        return DefaultGrid(wa)
-    ; On a vertical monitor with no wide window, keep full-width thirds as the
-    ; layout instead of turning two half-width tiles into a 2x2 quarter grid.
-    if (waH > waW && !hasWide)
-        return DefaultGrid(wa)
-    return {cols: cols, rows: rows}
+    return best
 }
 
 GridCells(grid, wa) {
@@ -597,7 +605,12 @@ CollectOccupied(targetMon, excludeHwnd, wa) {
         if ((r - l) * (b - t) < 0.08 * waW * waH)  ; tiny widgets don't dictate layout
             continue
         proc := StrLower(WinGetProcessName(hwnd))
+        ; A small floating widget (chat bubble, media popup) overlaps a
+        ; cell without owning it. It must not hide the remaining space
+        ; from the next window that is looking for a free slot.
+        solid := (r - l) * (b - t) >= 0.10 * waW * waH
         occ.Push({hwnd: hwnd, l: l, t: t, r: r, b: b, proc: proc,
+                  solid: solid,
                   isBrowser: IsBrowserProc(proc),
                   lastActive: gLastActive.Has(hwnd) ? gLastActive[hwnd] : 0})
     }
@@ -607,6 +620,8 @@ CollectOccupied(targetMon, excludeHwnd, wa) {
 CellOccupied(cell, occ) {
     cellArea := (cell.r - cell.l) * (cell.b - cell.t)
     for w in occ {
+        if (w.HasOwnProp("solid") && !w.solid)
+            continue
         ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
         orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
         if (orr > ol && ob > ot) {
@@ -770,11 +785,14 @@ RectsOverlap(a, b, margin := 8) {
          && a.t < b.b + margin && a.b > b.t - margin)
 }
 
-; Oldest window that has not been touched lately. Browsers are only split by
-; browsers; other apps never take a browser's space.
+; Window to split when a monitor is full. The ladder grows from the left
+; on a horizontal screen and from the top on a vertical one, so that is
+; the window we split first. Browsers are only split by browsers; other
+; apps never take a browser's space — that rule always wins over position.
 FindSplitTarget(occ, isBrowser, wa) {
     global gSplitAt
     minArea := 0.08 * (wa.right - wa.left) * (wa.bottom - wa.top)
+    landscape := (wa.right - wa.left >= wa.bottom - wa.top)
     eligible(w) {
         if (!isBrowser && w.isBrowser)              ; other apps never split a browser
             return false
@@ -784,11 +802,21 @@ FindSplitTarget(occ, isBrowser, wa) {
             return false
         return (w.r - w.l) * (w.b - w.t) >= minArea
     }
+    better(a, b) {
+        if (!b)
+            return true
+        ; prefer the left / top-most slot, then the least recently used
+        pa := landscape ? a.l : a.t
+        pb := landscape ? b.l : b.t
+        if (Abs(pa - pb) > 24)
+            return pa < pb
+        return a.lastActive < b.lastActive
+    }
     best := 0
     for w in occ {
         if !eligible(w)
             continue
-        if !best || w.lastActive < best.lastActive
+        if better(w, best)
             best := w
     }
     if (isBrowser && best && !best.isBrowser) {
@@ -966,7 +994,7 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
         if (gPlacement = "snap" && grid != "") {
             for cell in GridCells(grid, wa) {
                 if !CellOccupied(cell, occ) {
-                    WinRestore(hwnd)
+                    WinRestoreGuarded(hwnd)
                     SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
                     Log("snapped maximized " hwnd " into " GridName(grid) " free cell")
                     return {l: cell.l, t: cell.t, r: cell.r, b: cell.b}
@@ -975,7 +1003,7 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
         }
         if (gPlacement != "snap" || MonitorFromHwnd(hwnd) != targetMon) {
             ; keep it maximized, but on the target monitor
-            WinRestore(hwnd)
+            WinRestoreGuarded(hwnd)
             rc := VisibleRect(hwnd)
             winW := rc.right - rc.left
             winH := rc.bottom - rc.top
@@ -1118,10 +1146,108 @@ QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 
                    mon: targetMon, attempt: attempt, desired: desired})
 }
 
+; ------------------------------------------------------------
+; Maximize -> restore. Remember every window we place, then watch for the
+; user coming back from maximized/fullscreen. Apps often restore their own
+; saved size instead of the slot they had, so put it back into the grid.
+; WinRestoreGuarded marks our own restores so they don't count as user ones.
+; ------------------------------------------------------------
+WinRestoreGuarded(hwnd) {
+    global gRestoreGuard
+    gRestoreGuard[hwnd] := A_TickCount
+    WinRestore(hwnd)
+}
+
+WindowCoversMonitor(hwnd, mon) {
+    wa := MonitorWorkArea(mon)
+    rc := VisibleRect(hwnd)
+    l := Max(rc.left, wa.left), t := Max(rc.top, wa.top)
+    r := Min(rc.right, wa.right), b := Min(rc.bottom, wa.bottom)
+    if (r <= l || b <= t)
+        return false
+    return ((r - l) * (b - t)) >= 0.95 * (wa.right - wa.left) * (wa.bottom - wa.top)
+}
+
+TrackPlacement(hwnd, mon, desired) {
+    global gMaxState
+    if !DllCall("IsWindow", "ptr", hwnd)
+        return
+    gMaxState[hwnd] := {mm: WinGetMinMax(hwnd),
+                        full: WindowCoversMonitor(hwnd, mon),
+                        mon: mon,
+                        desired: IsObject(desired)
+                            ? {l: desired.l, t: desired.t, r: desired.r, b: desired.b}
+                            : ""}
+}
+
+RestoreWatch() {
+    global gMaxState, gRestoreGuard, gEnabled
+    if (!gEnabled || gMaxState.Count = 0)
+        return
+    for hwnd, st in gMaxState.Clone() {
+        if !DllCall("IsWindow", "ptr", hwnd) {
+            gMaxState.Delete(hwnd)
+            gRestoreGuard.Delete(hwnd)
+            continue
+        }
+        mm := WinGetMinMax(hwnd)
+        full := WindowCoversMonitor(hwnd, st.mon)
+        restored := ((st.mm = 1 && mm = 0) || (st.full && !full && mm = 0))
+        st.mm := mm
+        st.full := full
+        if !restored
+            continue
+        if (gRestoreGuard.Has(hwnd) && A_TickCount - gRestoreGuard[hwnd] < 2500)
+            continue
+        QueueDeferred(hwnd, "restore", st.mon, 0, "", 350)
+    }
+}
+
+RePlaceRestored(hwnd, mon) {
+    global gMaxState, gEnabled, gPlacement
+    if (!gEnabled || gPlacement != "snap" || !DllCall("IsWindow", "ptr", hwnd))
+        return
+    if (WinGetMinMax(hwnd) != 0)
+        return
+    wa := MonitorWorkArea(mon)
+    if MonitorProtected(mon, hwnd)
+        return
+    occ := CollectOccupied(mon, hwnd, wa)
+    grid := DetectGrid(occ, wa)
+    if (grid = "")
+        return
+    cells := GridCells(grid, wa)
+    rc := VisibleRect(hwnd)
+    for cell in cells {
+        if (Abs(rc.left - cell.l) <= 8 && Abs(rc.top - cell.t) <= 8
+            && Abs(rc.right - cell.r) <= 8 && Abs(rc.bottom - cell.b) <= 8)
+            return  ; already back in its slot
+    }
+    cell := ""
+    st := gMaxState.Has(hwnd) ? gMaxState[hwnd] : ""
+    if (st && IsObject(st.desired) && !CellOccupied(st.desired, occ))
+        cell := st.desired
+    if (!cell) {
+        for c in cells {
+            if !CellOccupied(c, occ) {
+                cell := c
+                break
+            }
+        }
+    }
+    if (!cell)
+        return
+    SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
+    Log("restored " hwnd " re-placed into " GridName(grid) " slot")
+    TrackPlacement(hwnd, mon, cell)
+    ScheduleReassert(hwnd, mon, 5, cell)
+}
+
 Watchdog() {
     global gPending, gLastActive, gDragActive
     MaintainGroups()
     PollAgentCommands()
+    RestoreWatch()
     fg := WinExist("A")
     if (fg && fg != A_ScriptHwnd)
         gLastActive[fg] := A_TickCount
@@ -1146,6 +1272,8 @@ Watchdog() {
         }
         if (item.kind = "retry") {
             HandleWindow(item.hwnd, true, false, item.attempt)
+        } else if (item.kind = "restore") {
+            RePlaceRestored(item.hwnd, item.mon)
         } else if (item.kind = "tidy") {
             TidyGrid(item.mon)
         } else if (item.kind = "hotkeys") {
@@ -1180,9 +1308,11 @@ DragWatch() {
         if (h = A_ScriptHwnd)
             return
         rc := WindowRect(h)
+        vis := VisibleRect(h)
         MouseGetPos &mx, &my
-        ; only start tracking when the press is on the title bar
-        if (my < rc.top || my > rc.top + 36 || mx < rc.left || mx > rc.right)
+        ; the press must be on the title/tab strip (a few px of slack for
+        ; the invisible resize border and for tabbed browsers/terminals)
+        if (my < vis.top - 4 || my > vis.top + 44 || mx < rc.left || mx > rc.right)
             return
         gDragHwnd := h
         gDragRect := rc
@@ -1206,13 +1336,20 @@ DragWatch() {
     wa := MonitorWorkArea(mon)
     occ := CollectOccupied(mon, gDragHwnd, wa)
     grid := DetectGrid(occ, wa)
-    found := 0
+    found := 0, bestDist := 0
     if (grid != "") {
+        ; Highlight the slot the window would land in. If the cursor is
+        ; over a taken slot, aim at the nearest free one so there is
+        ; always a blue target while the user is moving the window.
         for cell in GridCells(grid, wa) {
-            if (mx >= cell.l && mx < cell.r && my >= cell.t && my < cell.b
-                && !CellOccupied(cell, occ)) {
-                found := cell
-                break
+            if CellOccupied(cell, occ)
+                continue
+            cx := (cell.l + cell.r) // 2, cy := (cell.t + cell.b) // 2
+            dx := Max(0, Abs(mx - cx) - (cell.r - cell.l) // 2)
+            dy := Max(0, Abs(my - cy) - (cell.b - cell.t) // 2)
+            d := dx * dx + dy * dy
+            if (!found || d < bestDist) {
+                found := cell, bestDist := d
             }
         }
     }
@@ -1254,6 +1391,7 @@ FinishDrag() {
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
         cell := gDragCell
         SetWindowPosRect(gDragHwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
+        TrackPlacement(gDragHwnd, gDragMon, cell)
         Log("drag: snapped " gDragHwnd " into free cell on " Hex(gDragMon))
         remaining := []
         for item in gPending {
@@ -1297,11 +1435,11 @@ Reassert(hwnd, targetMon, attempt, desired) {
     Log("app undid the placement; re-asserting " hwnd " attempt " attempt)
     if (desired != "") {
         if (WinGetMinMax(hwnd) = 1)
-            WinRestore(hwnd)
+            WinRestoreGuarded(hwnd)
         SetWindowPosRect(hwnd, desired.l, desired.t, desired.r - desired.l, desired.b - desired.t)
     } else {
         wa := MonitorWorkArea(targetMon)
-        WinRestore(hwnd)
+        WinRestoreGuarded(hwnd)
         rc := VisibleRect(hwnd)
         x := wa.left + ((wa.right - wa.left) - (rc.right - rc.left)) // 2
         y := wa.top + ((wa.bottom - wa.top) - (rc.bottom - rc.top)) // 2
@@ -1383,7 +1521,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         waW := wa.right - wa.left, waH := wa.bottom - wa.top
         wasMax := (WinGetMinMax(hwnd) = 1)
         if wasMax
-            WinRestore(hwnd)
+            WinRestoreGuarded(hwnd)
         rc := VisibleRect(hwnd)
         winW := rc.right - rc.left, winH := rc.bottom - rc.top
         x := wa.left + (waW - winW) // 2
@@ -1391,6 +1529,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         SetWindowPosRect(hwnd, x, y, winW, winH, false)
         if wasMax
             DllCall("ShowWindow", "ptr", hwnd, "int", SW_MAXIMIZE, "int")
+        TrackPlacement(hwnd, targetMon, "")
         ; Without foregrounding, Windows leaves the taskbar button on the
         ; monitor the window was created on — exactly the "wrong taskbar"
         ; symptom. This path used to return before reaching the normal
@@ -1401,6 +1540,8 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     }
     Log("new window " hwnd " (" proc " / " WinGetClass(hwnd) ") rule=" rule)
     desired := MoveToMonitor(hwnd, targetMon, isRetry)
+    if (desired != "none")
+        TrackPlacement(hwnd, targetMon, desired)
     if (desired != "none") {
         kind := "cell"
         if IsObject(desired) {
@@ -1809,7 +1950,7 @@ ConfirmGroup() {
         if (h = activeHwnd)
             continue
         if (WinGetMinMax(h) = 1)
-            WinRestore(h)
+            WinRestoreGuarded(h)
         SetWindowPosRect(h, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
     }
 
@@ -2065,7 +2206,7 @@ SnapActiveWindow(hkName := "") {
         for cell in GridCells(grid, wa) {
             if !CellOccupied(cell, occ) {
                 if (WinGetMinMax(hwnd) = 1)
-                    WinRestore(hwnd)
+                    WinRestoreGuarded(hwnd)
                 SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
                 ScheduleReassert(hwnd, mon, 6, {l: cell.l, t: cell.t, r: cell.r, b: cell.b})
                 QueueDeferred(hwnd, "tidy", mon,,, 1400)

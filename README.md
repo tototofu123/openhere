@@ -24,27 +24,29 @@ Requirements: Windows 10/11. No admin rights. Nothing is installed; the only cha
 ## What it does
 
 - **Follows the cursor** — a new app window lands on the monitor your mouse is on. Desktop-icon launches, Start-menu launches, pinned-taskbar launches, folder windows — all covered. Windows that were already open before OpenHere started are left exactly where you had them; only genuinely new windows are moved.
-- **Ratio-based multi-monitor tiling** — OpenHere knows what's already on the monitor under your cursor and fills the next free slot instead of stacking. Cells are fractions of that monitor's work area (halves, thirds, quarters), and the fill order follows the monitor's aspect ratio:
+- **Slot-ladder multi-monitor tiling** — OpenHere looks at the monitor under your cursor and fills the next free slot instead of stacking. Boundaries are fractions of that monitor's work area (halves and thirds only — no odd fragments), and the ladder follows the monitor's shape:
 
 ```
-   horizontal / landscape monitor -> 1 TL, 2 BL, 3 TR, 4 BR (down each column first)
-   vertical / portrait monitor    -> 1 TL, 2 TR, 3 BL, 4 BR (across each row first)
+   horizontal / landscape -> 2 halves (left, right) -> 2x2 -> 2x3 -> 3x3   (2, 4, 6, 9 slots)
+   vertical / portrait    -> 3 full-width thirds (top, middle, bottom) -> 2x3 -> 3x3
 
-   one window on the left half     -> next fills the right half
-   one window on the left third    -> next fills the middle third, then the right third
-   one window in the top 1/3       -> next takes the middle 1/3 row, then the bottom
-   monitor is empty                -> start at TL of a default 2x2 grid
+   fill order, horizontal -> down each column first: TL, BL, TR, BR
+   fill order, vertical   -> across each row first:  TL, TR, BL, BR
+
+   empty horizontal monitor -> first window takes the LEFT HALF, second the right half
+   empty vertical monitor   -> first window takes the TOP THIRD, then middle, then bottom
+   full-width PDF on a row  -> still a 2x3/3x3 grid; the other cells stay available
 ```
 
-  The grid is derived from the *ratio* of existing windows (work area only — taskbar excluded); an empty monitor starts with a default 2×2 grid. The target monitor is always the one your **cursor is on** (or a `monitor:N` rule). Per-app rules still win. A maximized newborn is snapped into a free cell too. Toggle tiling any time: tray → **Snap into empty space**, or `placement=snap|center` in the ini.
+  The grid is picked from that ladder by matching the windows already on the monitor (work area only — taskbar excluded); an empty monitor starts at the first rung. A window spanning several slots (a full-width player) keeps the finer grid instead of collapsing it. The target monitor is always the one your **cursor is on** (or a `monitor:N` rule). Per-app rules still win. A maximized newborn is snapped into a free cell too. Toggle tiling any time: tray → **Snap into empty space**, or `placement=snap|center` in the ini.
 
   **When the monitor is full**, OpenHere does not drop a new window on top of the others:
 
-  - up to **9 windows** on a monitor, a new window splits the oldest window that was not recently focused, in half. Browsers are only split by other browsers — other apps never take a browser's space.
+  - up to **9 windows** on a monitor, a new window splits a window in half — the leftmost one on a horizontal monitor (so the first half gets halved), the top one on a vertical monitor. Browsers are only split by other browsers — other apps never take a browser's space.
   - if nothing can be split, the new window goes into the first empty gap at about **1/8 of the monitor's area**, with a gap around every existing window so their title-bar buttons stay clear.
   - past 9 windows, OpenHere switches to the overlapping fallback.
   - Split and small-window placements are not re-asserted, so the window stays where it was put instead of bouncing while an app restores its own geometry.
-- **Preserves state** — maximized windows re-maximize on the target monitor; fullscreen borderless windows are moved whole; owned dialogs (Save As…) keep following their parent app.
+- **Preserves state** — maximized windows re-maximize on the target monitor; fullscreen borderless windows are moved whole; owned dialogs (Save As…) keep following their parent app. When you maximize a tiled window and restore it, OpenHere puts it back into a free slot instead of leaving the app's restored size floating over the grid.
 - **Fights back gracefully** — apps that restore their own saved geometry on startup (browsers, Office) get re-asserted a few times, then OpenHere concedes and you can pin them with a rule.
 - **Agent test windows stay out of the way** — windows opened by a coding agent (Playwright browsers, test terminals) are detected through their parent-process chain, placed small on the least crowded monitor, and put behind the active window. Permission prompts and "extract file" dialogs are left alone. Configure it under `[agent]` (`quiet=0` disables it, `procs=` sets the agent process names). Agents can write commands to `openhere.agent.cmd`: `quiet on|off`, `bottom <title>`, `top <title>`.
 - **Respects the shell** — taskbar, Start, search, Action Center, IME and XAML content-island ghosts are never touched.
