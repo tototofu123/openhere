@@ -129,6 +129,36 @@ Test C  explorer folder window (CabinetWClass) follows ....... PASS
 
 Visual verification was done with per-monitor screenshots. Known benign quirk: Win11 Notepad spawns a few internal host windows (class `Notepad`) at startup that follow along invisibly — they land on the same monitor as the real window and are never seen.
 
+## Source layout and building (v1.0.0)
+
+The source is split so each concern can be changed on its own:
+
+```
+src/OpenHere.ahk      globals, constants, startup sequence, hotkeys
+src/lib/win32.ahk     monitor/window geometry DllCall wrappers
+src/lib/config.ahk    config file, logging, autostart registration
+src/lib/grid.ahk      slot ladder, grid detection, occupied cells, split targets
+src/lib/agents.ahk    agent parent-process detection and quiet placement
+src/lib/placement.ahk window eligibility, MoveToMonitor, watchdog, event hook
+src/lib/restore.ahk   maximize/fullscreen restore re-placement
+src/lib/drag.ahk      live drag tracking and blue cell highlight
+src/lib/tray.ahk      tray menu, icons, desktop shortcut
+src/lib/groups.ahk    group mode, overlays, tab bar
+src/lib/taskbar.ahk   taskbar button refresh, snap-active, tidy-now
+dist/OpenHere.ahk     generated single-file release (what the download page serves)
+```
+
+After editing any module, rebuild the portable script and check both forms:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-single.ps1
+AutoHotkey64.exe /ErrorStdOut /validate src\OpenHere.ahk
+AutoHotkey64.exe /ErrorStdOut /validate dist\OpenHere.ahk
+AutoHotkey64.exe /ErrorStdOut tools\test-grid.ahk
+```
+
+`tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, and the browser split rule. It writes results to `%TEMP%\oh-test-grid.txt` and exits non-zero on failure.
+
 ## Known limitations
 
 - The `Win+S` search panel is shell UI (`SearchHost.exe`) and is deliberately excluded in v0.1. Tip: on Windows 11 the search panel opens on whichever monitor's taskbar you click it from — use the taskbar search box on the screen you want.
@@ -139,6 +169,7 @@ Visual verification was done with per-monitor screenshots. Known benign quirk: W
 ## Roadmap
 
 - **v0.4** — compiled single-exe distribution, GitHub Release download, icon.
+- **v1.0.0** — modular source, single-file release build, slot ladder, restore re-placement, taskbar button fixes. Done.
 - **later** — per-group persistence across restarts, drag-to-reorder tabs, per-monitor snap-style presets, experimental shell-surface following (Start/search).
 
 ## Origin

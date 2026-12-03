@@ -2,8 +2,9 @@
 src/openhere.ini
 src/openhere.log
 
-# build artifacts
-dist/
+# build artifacts (the portable single-file release is kept)
+dist/*
+!dist/OpenHere.ahk
 *.zip
 
 # test artifacts (screenshots contain the user's desktop)
