@@ -1,0 +1,348 @@
+; OpenHere — grid module
+; Part of the v1.0.0 module split. See src/OpenHere.ahk.
+
+; ------------------------------------------------------------
+; The slot ladder.
+;
+; Every monitor is tiled with a grid whose boundaries are FRACTIONS of
+; that monitor's work area — nothing is hard-coded in pixels. Which
+; ladder the monitor uses depends on its shape:
+;
+;   horizontal screen: two halves (left, right) -> 2x2 -> 2x3 -> 3x3
+;                      slots: 2, 4, 6, 9
+;   vertical screen:   three thirds (top, middle, bottom) -> 2x3 -> 3x3
+;                      slots: 3, 6, 9
+;
+; With nothing on a monitor the first rung is used: halves filled left
+; to right on a horizontal screen, thirds filled top to bottom on a
+; vertical one. Later windows fill free slots of the rung that fits what
+; is already there; when that rung is full the crowded splitter deepens
+; it (split the left window on a horizontal screen, the top one on a
+; vertical screen, subject to the browser rule).
+;
+; Fill order follows the monitor's aspect ratio:
+;   horizontal / landscape -> column-major: TL, BL, TR, BR
+;   vertical / portrait    -> row-major:    TL, TR, BL, BR
+; ------------------------------------------------------------
+LadderRungs(wa) {
+    if (wa.bottom - wa.top > wa.right - wa.left)
+        return [
+            {cols: [0, 1],           rows: [0, 1/3, 2/3, 1]},
+            {cols: [0, 0.5, 1],      rows: [0, 1/3, 2/3, 1]},
+            {cols: [0, 1/3, 2/3, 1], rows: [0, 1/3, 2/3, 1]}]
+    return [
+        {cols: [0, 0.5, 1], rows: [0, 1]},
+        {cols: [0, 0.5, 1], rows: [0, 0.5, 1]},
+        {cols: [0, 0.5, 1], rows: [0, 1/3, 2/3, 1]},
+        {cols: [0, 1/3, 2/3, 1], rows: [0, 1/3, 2/3, 1]}]
+}
+
+
+GridSlots(grid) {
+    return (grid.cols.Length - 1) * (grid.rows.Length - 1)
+}
+
+
+DefaultGrid(wa) {
+    ; first rung: horizontal -> two halves left to right, vertical -> thirds
+    return LadderRungs(wa)[1]
+}
+
+
+; A window belongs to a grid when all four edges sit on grid boundaries.
+; It may span several cells — a full-width PDF is a perfect fit for a
+; 2x3 or 3x3 grid and should not collapse that grid back to one column.
+WindowFitsGrid(w, cells) {
+    for x in [w.l, w.r] {
+        found := false
+        for cell in cells {
+            if (Abs(x - cell.l) <= 7 || Abs(x - cell.r) <= 7) {
+                found := true
+                break
+            }
+        }
+        if !found
+            return false
+    }
+    for y in [w.t, w.b] {
+        found := false
+        for cell in cells {
+            if (Abs(y - cell.t) <= 7 || Abs(y - cell.b) <= 7) {
+                found := true
+                break
+            }
+        }
+        if !found
+            return false
+    }
+    return true
+}
+
+
+; The rung that best explains the windows already on screen. More aligned
+; windows win; a coarser rung wins ties; a rung with room wins last.
+RungScore(rung, wa, occ) {
+    cells := GridCells(rung, wa)
+    aligned := 0
+    for w in occ
+        if WindowFitsGrid(w, cells)
+            aligned++
+    free := 0
+    for cell in cells
+        if !CellOccupied(cell, occ)
+            free++
+    return aligned * 1000 - GridSlots(rung) * 100 + free
+}
+
+
+DetectGrid(occ, wa) {
+    waW := wa.right - wa.left, waH := wa.bottom - wa.top
+    if (waW <= 0 || waH <= 0)
+        return ""
+    if (occ.Length = 0)
+        return DefaultGrid(wa)
+    rungs := LadderRungs(wa)
+    best := rungs[1], bestScore := -99999
+    for rung in rungs {
+        score := RungScore(rung, wa, occ)
+        if (score > bestScore) {
+            bestScore := score
+            best := rung
+        }
+    }
+    return best
+}
+
+
+GridCells(grid, wa) {
+    ; landscape fills down each column first (TL, BL, TR, BR);
+    ; portrait fills across each row first (TL, TR, BL, BR).
+    waW := wa.right - wa.left, waH := wa.bottom - wa.top
+    landscape := (waW >= waH)
+    cols := grid.cols, rows := grid.rows
+    nCol := cols.Length - 1, nRow := rows.Length - 1
+    cells := []
+    addCell(c, r) => cells.Push({l: wa.left + Round(cols[c] * waW),
+                                 t: wa.top  + Round(rows[r] * waH),
+                                 r: wa.left + Round(cols[c + 1] * waW),
+                                 b: wa.top  + Round(rows[r + 1] * waH)})
+    if (landscape) {
+        Loop nCol {
+            c := A_Index
+            Loop nRow
+                addCell(c, A_Index)
+        }
+    } else {
+        Loop nRow {
+            r := A_Index
+            Loop nCol
+                addCell(A_Index, r)
+        }
+    }
+    return cells
+}
+
+
+GridName(grid) {
+    return IsObject(grid) ? (grid.cols.Length - 1) "x" (grid.rows.Length - 1) : "none"
+}
+
+
+CollectOccupied(targetMon, excludeHwnd, wa) {
+    occ := []
+    waW := wa.right - wa.left
+    waH := wa.bottom - wa.top
+    for hwnd in WinGetList() {
+        if (hwnd = excludeHwnd)
+            continue
+        if !DllCall("IsWindowVisible", "ptr", hwnd, "int")
+            continue
+        if (WinGetMinMax(hwnd) = -1)               ; minimized
+            continue
+        exStyle := DllCall("GetWindowLongPtrW", "ptr", hwnd, "int", GWL_EXSTYLE, "ptr")
+        if (exStyle & WS_EX_TOOLWINDOW)
+            continue
+        cloaked := 0
+        DllCall("dwmapi\DwmGetWindowAttribute", "ptr", hwnd, "uint", DWMWA_CLOAKED,
+                "uint*", &cloaked, "uint", 4, "int")
+        if (cloaked != 0)
+            continue
+        cls := WinGetClass(hwnd)
+        if (SubStr(cls, 1, 13) = "Microsoft.UI." || SubStr(cls, 1, 11) = "Windows.UI.")
+            continue
+        shell := false
+        for ignore in SHELL_CLASSES
+            if (StrCompare(cls, ignore, false) = 0) {
+                shell := true
+                break
+            }
+        if shell
+            continue
+        if (MonitorFromHwnd(hwnd) != targetMon)
+            continue
+        rc := VisibleRect(hwnd)
+        l := Max(rc.left, wa.left), t := Max(rc.top, wa.top)
+        r := Min(rc.right, wa.right), b := Min(rc.bottom, wa.bottom)
+        if (r - l < 40 || b - t < 40)
+            continue
+        if ((r - l) * (b - t) < 0.08 * waW * waH)  ; tiny widgets don't dictate layout
+            continue
+        proc := StrLower(WinGetProcessName(hwnd))
+        ; A small floating widget (chat bubble, media popup) overlaps a
+        ; cell without owning it. It must not hide the remaining space
+        ; from the next window that is looking for a free slot.
+        solid := (r - l) * (b - t) >= 0.10 * waW * waH
+        occ.Push({hwnd: hwnd, l: l, t: t, r: r, b: b, proc: proc,
+                  solid: solid,
+                  isBrowser: IsBrowserProc(proc),
+                  lastActive: gLastActive.Has(hwnd) ? gLastActive[hwnd] : 0})
+    }
+    return occ
+}
+
+
+CellOccupied(cell, occ) {
+    cellArea := (cell.r - cell.l) * (cell.b - cell.t)
+    for w in occ {
+        if (w.HasOwnProp("solid") && !w.solid)
+            continue
+        ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
+        orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
+        if (orr > ol && ob > ot) {
+            cover := (orr - ol) * (ob - ot) / cellArea
+            if (cover >= 0.4)
+                return true
+        }
+    }
+    return false
+}
+
+
+RectsOverlap(a, b, margin := 8) {
+    return (a.l < b.r + margin && a.r > b.l - margin
+         && a.t < b.b + margin && a.b > b.t - margin)
+}
+
+
+; Window to split when a monitor is full. The ladder grows from the left
+; on a horizontal screen and from the top on a vertical one, so that is
+; the window we split first. Browsers are only split by browsers; other
+; apps never take a browser's space — that rule always wins over position.
+FindSplitTarget(occ, isBrowser, wa) {
+    global gSplitAt
+    minArea := 0.08 * (wa.right - wa.left) * (wa.bottom - wa.top)
+    landscape := (wa.right - wa.left >= wa.bottom - wa.top)
+    eligible(w) {
+        if (!isBrowser && w.isBrowser)              ; other apps never split a browser
+            return false
+        if (w.hwnd = WinExist("A"))
+            return false
+        if (gSplitAt.Has(w.hwnd) && A_TickCount - gSplitAt[w.hwnd] < 30000)
+            return false
+        return (w.r - w.l) * (w.b - w.t) >= minArea
+    }
+    better(a, b) {
+        if (!b)
+            return true
+        ; prefer the left / top-most slot, then the least recently used
+        pa := landscape ? a.l : a.t
+        pb := landscape ? b.l : b.t
+        if (Abs(pa - pb) > 24)
+            return pa < pb
+        return a.lastActive < b.lastActive
+    }
+    best := 0
+    for w in occ {
+        if !eligible(w)
+            continue
+        if better(w, best)
+            best := w
+    }
+    if (isBrowser && best && !best.isBrowser) {
+        ; prefer a browser as the split partner, but accept a non-browser if
+        ; there is no browser on this monitor
+        for w in occ {
+            if (w.isBrowser && eligible(w))
+                return w
+        }
+    }
+    return best
+}
+
+
+; A small, readable window: about 1/8 of the monitor's area. Try that size
+; first, then 1/4, in the first gap that avoids every existing window and its
+; title-bar buttons. If nothing fits, pick the position with the least overlap.
+FindSmallSpot(wa, obstacles) {
+    landscape := (wa.right - wa.left >= wa.bottom - wa.top)
+    for div in [3, 4] {
+        ww := Max(320, (wa.right - wa.left) // div)
+        wh := Max(240, (wa.bottom - wa.top) // div)
+        spanX := wa.right - wa.left - ww
+        spanY := wa.bottom - wa.top - wh
+        best := 0, bestCover := 0
+        Loop 13 {
+            ix := A_Index - 1
+            Loop 13 {
+                iy := A_Index - 1
+                c := landscape ? ix : iy
+                r := landscape ? iy : ix
+                x := wa.left + Round(c * spanX / 12)
+                y := wa.top + Round(r * spanY / 12)
+                cand := {l: x, t: y, r: x + ww, b: y + wh}
+                cover := 0
+                for w in obstacles {
+                    ol := Max(x, w.l), ot := Max(y, w.t)
+                    orr := Min(x + ww, w.r), ob := Min(y + wh, w.b)
+                    if (orr > ol && ob > ot)
+                        cover += (orr - ol) * (ob - ot)
+                }
+                if (cover = 0)
+                    return cand
+                if (!best || cover < bestCover) {
+                    best := cand
+                    bestCover := cover
+                }
+            }
+        }
+        if (div = 3) {
+            bestThird := best
+            thirdCover := bestCover
+        }
+    }
+    return (bestThird && thirdCover <= bestCover) ? bestThird : best
+}
+
+
+; ------------------------------------------------------------
+; Snap-tidy: windows already living in a grid cell get flushed
+; exactly to the cell edges. Apps drift after birth (session
+; restore, self-centering); this is what makes it LOOK snapped.
+; Only touches near-members: center inside the cell, size within
+; 30% of the cell — never yoinks unrelated windows.
+; ------------------------------------------------------------
+TidyGrid(targetMon) {
+    global
+    wa := MonitorWorkArea(targetMon)
+    occ := CollectOccupied(targetMon, 0, wa)
+    grid := DetectGrid(occ, wa)
+    if (grid = "")
+        return
+    for cell in GridCells(grid, wa) {
+        cellW := cell.r - cell.l
+        cellH := cell.b - cell.t
+        for w in occ {
+            cx := (w.l + w.r) / 2
+            cy := (w.t + w.b) / 2
+            if (cx < cell.l || cx > cell.r || cy < cell.t || cy > cell.b)
+                continue
+            if (Abs((w.r - w.l) - cellW) > cellW * 0.3 || Abs((w.b - w.t) - cellH) > cellH * 0.3)
+                continue
+            if (Abs(w.l - cell.l) <= 3 && Abs(w.t - cell.t) <= 3
+                && Abs(w.r - cell.r) <= 3 && Abs(w.b - cell.b) <= 3)
+                continue
+            SetWindowPosRect(w.hwnd, cell.l, cell.t, cellW, cellH)
+            Log("tidied " w.hwnd " flush into " GridName(grid) " cell")
+        }
+    }
+}

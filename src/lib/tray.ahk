@@ -1,0 +1,228 @@
+; OpenHere — tray module
+; Part of the v1.0.0 module split. See src/OpenHere.ahk.
+
+; ------------------------------------------------------------
+; Tray
+; ------------------------------------------------------------
+BuildTray() {
+    global
+    A_IconTip := "OpenHere — apps open where you are"
+
+    A_TrayMenu.Delete()
+    A_TrayMenu.Add("Enabled`t(what makes windows follow you)", MenuToggleEnabled)
+    A_TrayMenu.Add("Snap into empty space", MenuToggleSnap)
+    A_TrayMenu.Add("Run at startup", MenuToggleStartup)
+    A_TrayMenu.Add()  ; separator
+    A_TrayMenu.Add()
+    A_TrayMenu.Add("Group windows`t" gGroupHotkey, (*) => GroupHotkey())
+    A_TrayMenu.Add("Snap active window`t" gSnapHotkey, (*) => SnapActiveWindow())
+    A_TrayMenu.Add("Tidy this monitor`t" gTidyHotkey, (*) => TidyNow())
+    A_TrayMenu.Add("Fix active taskbar button`t" gTaskbarHotkey, (*) => RefreshActiveTaskbar())
+    A_TrayMenu.Add("Edit rules...", MenuEditRules)
+    A_TrayMenu.Add("Reload rules", MenuReloadRules)
+    A_TrayMenu.Add()
+    A_TrayMenu.Add("Quit", MenuQuit)
+    A_TrayMenu.Click := 1
+    A_TrayMenu.Default := "Enabled`t(what makes windows follow you)"
+    RefreshTray()
+}
+
+
+RefreshTray() {
+    global gEnabled, gPlacement, gRunAtStartup
+    if gEnabled
+        A_TrayMenu.Check("Enabled`t(what makes windows follow you)")
+    else
+        A_TrayMenu.Uncheck("Enabled`t(what makes windows follow you)")
+    if (gPlacement = "snap")
+        A_TrayMenu.Check("Snap into empty space")
+    else
+        A_TrayMenu.Uncheck("Snap into empty space")
+    if gRunAtStartup
+        A_TrayMenu.Check("Run at startup")
+    else
+        A_TrayMenu.Uncheck("Run at startup")
+    UpdateTrayIcon()
+    UpdateDesktopShortcutIcon()
+}
+
+
+; ---- tray icon: the logo; a left-click is the enable/disable toggle
+TrayIconPath(on) {
+    return LatestIcon(on ? "tray-on-" : "tray-off-")
+}
+
+
+; icons are hash-versioned by the generator — glob for the newest so the
+; shell icon cache can never serve a stale render
+LatestIcon(prefix) {
+    best := ""
+    bestTime := 0
+    for dir in [A_ScriptDir "\assets\", A_ScriptDir "\..\assets\"]
+    {
+        Loop Files, dir prefix "*.ico"
+        {
+            if (A_LoopFileTimeModified > bestTime)
+            {
+                bestTime := A_LoopFileTimeModified
+                best := A_LoopFileFullPath
+            }
+        }
+    }
+    return best
+}
+
+
+UpdateTrayIcon() {
+    global
+    p := TrayIconPath(gEnabled)
+    if (p != "")
+        TraySetIcon(p)
+    A_IconTip := gEnabled ? "OpenHere — ON (left-click to pause)" : "OpenHere — OFF (left-click to resume)"
+}
+
+
+OnTrayIconMsg(wParam, lParam, msg, hwnd) {
+    global
+    if (lParam = 0x202)          ; WM_LBUTTONUP on the tray icon
+        MenuToggleEnabled()
+}
+
+
+MenuToggleSnap(*) {
+    global
+    gPlacement := (gPlacement = "snap") ? "center" : "snap"
+    IniWrite(gPlacement, ConfigPath(), "general", "placement")
+    RefreshTray()
+    Log("toggled placement=" gPlacement)
+}
+
+
+MenuToggleEnabled(*) {
+    global
+    gEnabled := !gEnabled
+    IniWrite(gEnabled ? "1" : "0", ConfigPath(), "general", "enabled")
+    RefreshTray()
+    Log("toggled enabled=" gEnabled)
+}
+
+
+MenuToggleStartup(*) {
+    global gRunAtStartup
+    SetRunAtStartup(!gRunAtStartup)
+}
+
+
+MenuEditRules(*) {
+    path := ConfigPath()
+    if !FileExist(path)
+        WriteDefaultConfig(path)
+    Run('notepad.exe "' path '"')
+}
+
+
+MenuReloadRules(*) {
+    LoadConfig()
+    RefreshTray()
+    Log("rules reloaded")
+}
+
+
+MenuQuit(*) {
+    ExitApp
+}
+
+
+
+; ---- desktop shortcut: launcher with the state-colored logo.
+; The .lnk's icon file is swapped green/red whenever the state flips
+; (two separate files, so the shell icon cache never goes stale).
+
+DesktopShortcutPath() {
+    return A_Desktop "\OpenHere.lnk"
+}
+
+
+DesktopIconPath(on) {
+    return LatestIcon(on ? "desktop-on-" : "desktop-off-")
+}
+
+
+EnsureDesktopShortcut() {
+    global
+    lnk := DesktopShortcutPath()
+    try {
+        existed := FileExist(lnk) ? true : false
+        ws := ComObject("WScript.Shell")
+        sc := ws.CreateShortcut(lnk)
+        changed := false
+        if (sc.TargetPath != A_AhkPath) {
+            sc.TargetPath := A_AhkPath
+            changed := true
+        }
+        wantArgs := '"' A_ScriptDir "\toggle.ahk" '"'
+        if (sc.Arguments != wantArgs) {
+            sc.Arguments := wantArgs
+            changed := true
+        }
+        if (sc.WorkingDirectory != A_ScriptDir) {
+            sc.WorkingDirectory := A_ScriptDir
+            changed := true
+        }
+        icon := DesktopIconPath(gEnabled)
+        if (icon != "" && !InStr(sc.IconLocation, icon)) {
+            sc.IconLocation := icon
+            changed := true
+        }
+        changed := true   ; always save — triggers a shell notification so
+                          ; the desktop re-renders the icon after regeneration
+        sc.Save()
+        Log("desktop shortcut " (existed ? "updated" : "created") " (double-click = toggle)")
+    } catch Error as err
+        Log("desktop shortcut failed: " err.Message)
+}
+
+
+; the double-click helper: toggles the running OpenHere, starts it if
+; it isn't running; OpenHere (re)writes it at startup with its own path
+WriteToggleHelper() {
+    global
+    helper := A_ScriptDir "\toggle.ahk"
+    q := Chr(34)   ; the quote character — no escaped-quote spaghetti
+    lines := []
+    lines.Push("#Requires AutoHotkey v2.0")
+    lines.Push("#SingleInstance Off")
+    lines.Push("DetectHiddenWindows true")
+    lines.Push("if WinExist(" q A_ScriptName " ahk_class AutoHotkey" q ")")
+    lines.Push("    PostMessage 0x404, 0, 0x202")
+    lines.Push("else")
+    lines.Push("    Run " q A_ScriptFullPath q)
+    content := ""
+    for sLine in lines
+        content .= sLine "`n"
+    f := FileOpen(helper, "w")
+    f.Write(content)
+    f.Close()
+    Log("toggle helper written")
+}
+
+
+UpdateDesktopShortcutIcon() {
+    global
+    lnk := DesktopShortcutPath()
+    if !FileExist(lnk)
+        return
+    icon := DesktopIconPath(gEnabled)
+    if (icon = "")
+        return
+    try {
+        ws := ComObject("WScript.Shell")
+        sc := ws.CreateShortcut(lnk)
+        if !InStr(sc.IconLocation, icon) {
+            sc.IconLocation := icon
+            sc.Save()
+            Log("desktop shortcut icon -> " (gEnabled ? "green" : "red"))
+        }
+    } catch Error as err
+        Log("desktop icon update failed: " err.Message)
+}

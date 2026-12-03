@@ -1,0 +1,551 @@
+; OpenHere — placement module
+; Part of the v1.0.0 module split. See src/OpenHere.ahk.
+
+; ------------------------------------------------------------
+; Decision filter — is this hwnd a real app window we manage?
+; ------------------------------------------------------------
+; returns true = manageable. Rejections are STABLE (ghost/shell — safe
+; to mark seen) unless the failure is a TRANSIENT birth state (cloaked
+; / titleless), in which case &transientRej is set: the caller queues a
+; retry and drops the seen-mark so a later state is re-processed.
+IsManageableWindow(hwnd, isRetry := false, &transientRej := false, fromHook := false) {
+    global gSeen, SHELL_CLASSES, SHELL_PROCESSES
+
+    ; the hook is authoritative: a SHOW event is news even for a window
+    ; a previous transient state already marked seen. The sweep stays
+    ; seen-gated (it is only the backstop).
+    if !isRetry && !fromHook && gSeen.Has(hwnd)
+        return false
+    if !hwnd || !DllCall("IsWindow", "ptr", hwnd)
+        return false
+    if !DllCall("IsWindowVisible", "ptr", hwnd, "int")
+        return false
+    ; top-level only
+    if DllCall("GetAncestor", "ptr", hwnd, "uint", GA_ROOT, "ptr") != hwnd
+        return false
+    ; unowned — owned dialogs follow their parent app
+    if DllCall("GetWindow", "ptr", hwnd, "uint", GW_OWNER, "ptr")
+        return false
+    ; cloaked windows are mid-launch — transient, not a ghost verdict
+    cloaked := 0
+    DllCall("dwmapi\DwmGetWindowAttribute", "ptr", hwnd, "uint", DWMWA_CLOAKED,
+            "uint*", &cloaked, "uint", 4, "int")
+    if (cloaked != 0) {
+        transientRej := true
+        return false
+    }
+    exStyle := DllCall("GetWindowLongPtrW", "ptr", hwnd, "int", GWL_EXSTYLE, "ptr")
+    if (exStyle & WS_EX_TOOLWINDOW) || (exStyle & WS_EX_NOACTIVATE)
+        return false
+    ; XAML apps (Win11 notepad etc.) show the window before setting
+    ; their title — transient too
+    if DllCall("GetWindowTextLengthW", "ptr", hwnd, "int") = 0 {
+        transientRej := true
+        return false
+    }
+
+    cls := WinGetClass(hwnd)
+    for ignore in SHELL_CLASSES
+        if (StrCompare(cls, ignore, false) = 0)
+            return false
+    ; content-island bridge/ghost windows (XAML/WinUI plumbing that
+    ; surfaces as top-level windows) — prefix match, future-proof
+    if (SubStr(cls, 1, 13) = "Microsoft.UI." || SubStr(cls, 1, 11) = "Windows.UI.")
+        return false
+    if (cls = "InputNonClientPointerSource" || cls = "NotepadTextBox")
+        return false
+
+    proc := StrLower(WinGetProcessName(hwnd))
+    for ignore in SHELL_PROCESSES
+        if (proc = ignore)
+            return false
+    if (proc = StrLower(A_ScriptName))       ; never manage ourselves
+        return false
+    return true
+}
+
+
+IsBrowserProc(proc) {
+    global BROWSER_PROCS
+    for p in BROWSER_PROCS
+        if (proc = p)
+            return true
+    return false
+}
+
+
+; ------------------------------------------------------------
+; Protected monitors: never snap new windows onto a monitor that is
+; already fully occupied — a fullscreen/maximized window (covers >=95%
+; of the FULL rect, taskbar included) or a media player covering >=70%.
+; If every monitor is protected, new windows are left where Windows
+; puts them.
+; ------------------------------------------------------------
+MonitorProtected(mon, excludeHwnd) {
+    global
+    mi := Buffer(40, 0)
+    NumPut("UInt", 40, mi, 0)
+    DllCall("GetMonitorInfoW", "ptr", mon, "ptr", mi, "ptr")
+    l := NumGet(mi, 4, "Int"), t := NumGet(mi, 8, "Int")
+    r := NumGet(mi, 12, "Int"), b := NumGet(mi, 16, "Int")
+    fullArea := (r - l) * (b - t)
+
+    for hwnd in WinGetList() {
+        if (hwnd = excludeHwnd)
+            continue
+        if !DllCall("IsWindowVisible", "ptr", hwnd, "int")
+            continue
+        if (WinGetMinMax(hwnd) = -1)
+            continue
+        cloaked := 0
+        DllCall("dwmapi\DwmGetWindowAttribute", "ptr", hwnd, "uint", DWMWA_CLOAKED,
+                "uint*", &cloaked, "uint", 4, "int")
+        if (cloaked != 0)
+            continue
+        exStyle := DllCall("GetWindowLongPtrW", "ptr", hwnd, "int", GWL_EXSTYLE, "ptr")
+        if (exStyle & WS_EX_TOOLWINDOW)
+            continue
+        cls := WinGetClass(hwnd)
+        shellCls := false
+        for ig in SHELL_CLASSES
+            if (StrCompare(cls, ig, false) = 0) {
+                shellCls := true
+                break
+            }
+        if shellCls
+            continue
+        if (MonitorFromHwnd(hwnd) != mon)
+            continue
+        rc := VisibleRect(hwnd)
+        ol := Max(rc.left, l), ot := Max(rc.top, t)
+        orr := Min(rc.right, r), ob := Min(rc.bottom, b)
+        if (orr <= ol || ob <= ot)
+            continue
+        cover := (orr - ol) * (ob - ot) / fullArea
+        if (cover >= 0.95)
+            return true
+        proc := StrLower(WinGetProcessName(hwnd))
+        if (gMediaProcs.Has(proc) && cover >= 0.70)
+            return true
+    }
+    return false
+}
+
+
+; ------------------------------------------------------------
+; Placement
+; ------------------------------------------------------------
+MoveToMonitor(hwnd, targetMon, isRetry := false) {
+    wa := MonitorWorkArea(targetMon)
+    Log("MoveToMonitor " hwnd " mon=" Hex(targetMon) " retry=" isRetry)
+    waW := wa.right - wa.left
+    waH := wa.bottom - wa.top
+
+    minmax := WinGetMinMax(hwnd)
+    rc := VisibleRect(hwnd)
+    winW := rc.right - rc.left
+    winH := rc.bottom - rc.top
+    hasCaption := (DllCall("GetWindowLongPtrW", "ptr", hwnd, "int", -16, "ptr") & WS_CAPTION) != 0
+
+    if (!hasCaption && winW >= waW && winH >= waH) {
+        ; borderless fullscreen — cover the whole target monitor
+        SetWindowPosRect(hwnd, wa.left, wa.top, waW, waH)
+        Log("moved fullscreen " hwnd " -> monitor " Hex(targetMon))
+        return "none"
+    }
+
+    if (minmax = 1) {
+        ; maximized birth state
+        occ := CollectOccupied(targetMon, hwnd, wa)
+        grid := DetectGrid(occ, wa)
+        if (gPlacement = "snap")
+            Log("maximized newborn " hwnd ": occ=" occ.Length " grid=" GridName(grid))
+        if (gPlacement = "snap" && grid != "") {
+            for cell in GridCells(grid, wa) {
+                if !CellOccupied(cell, occ) {
+                    WinRestoreGuarded(hwnd)
+                    SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
+                    Log("snapped maximized " hwnd " into " GridName(grid) " free cell")
+                    return {l: cell.l, t: cell.t, r: cell.r, b: cell.b}
+                }
+            }
+        }
+        if (gPlacement != "snap" || MonitorFromHwnd(hwnd) != targetMon) {
+            ; keep it maximized, but on the target monitor
+            WinRestoreGuarded(hwnd)
+            rc := VisibleRect(hwnd)
+            winW := rc.right - rc.left
+            winH := rc.bottom - rc.top
+            x := wa.left + (waW - winW) // 2
+            y := wa.top + (waH - winH) // 2
+            SetWindowPosRect(hwnd, x, y, winW, winH)
+            DllCall("ShowWindow", "ptr", hwnd, "int", SW_MAXIMIZE, "int")
+            Log("re-maximized " hwnd " on monitor " Hex(targetMon))
+            return ""
+        }
+        Log("left maximized on target (no grid among " occ.Length " windows)")
+        return ""
+    }
+
+    if (minmax = -1) {
+        ; explorer/XAML newborns can still be mid-creation at show time
+        ; and report iconic before settling into maximized — one deferred
+        ; re-check, then leave them alone if genuinely minimized
+        if !isRetry
+            QueueDeferred(hwnd, "retry")
+        return "none"
+    }
+
+    ; snap: fill the next free slot, otherwise apply crowded-viewport rules
+    if (gPlacement = "snap") {
+        proc := StrLower(WinGetProcessName(hwnd))
+        isBrowser := IsBrowserProc(proc)
+        occAll := CollectOccupied(targetMon, hwnd, wa)
+        occ := occAll
+        if !isBrowser {
+            occ := []
+            for w in occAll
+                if !w.isBrowser
+                    occ.Push(w)
+        }
+        ; Every window is an obstacle, including browsers — a non-browser app
+        ; just may not SPLIT a browser, it still must not land on top of one.
+        grid := DetectGrid(occAll, wa)
+        Log("snap check " hwnd ": occ=" occAll.Length " eligible=" occ.Length
+            " grid=" GridName(grid) " browser=" isBrowser
+            " viewport=" (wa.right - wa.left >= wa.bottom - wa.top ? "horizontal" : "vertical"))
+        if (grid != "") {
+            for cell in GridCells(grid, wa) {
+                if !CellOccupied(cell, occAll) {
+                    SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
+                    Log("snapped " hwnd " into " GridName(grid) " free cell")
+                    return {l: cell.l, t: cell.t, r: cell.r, b: cell.b, kind: "cell"}
+                }
+            }
+        }
+
+        ; No free cell. Past the window limit, use the overlapping mechanism.
+        if (occAll.Length >= MAX_WINDOWS) {
+            spot := FindSmallSpot(wa, occAll)
+            SetWindowPosRect(hwnd, spot.l, spot.t, spot.r - spot.l, spot.b - spot.t, false)
+            Log("crowded (" occAll.Length " windows) — overlapping small window at " spot.l "," spot.t)
+            return {l: spot.l, t: spot.t, r: spot.r, b: spot.b, kind: "overlap"}
+        }
+
+        ; Otherwise split the oldest untouched eligible window in half.
+        target := FindSplitTarget(occ, isBrowser, wa)
+        if (target) {
+            gSplitAt[target.hwnd] := A_TickCount
+            tw := target.r - target.l, th := target.b - target.t
+            if (tw >= th) {
+                half := tw // 2
+                SetWindowPosRect(target.hwnd, target.l, target.t, half, th)
+                spot := {l: target.l + half, t: target.t, r: target.r, b: target.b}
+            } else {
+                half := th // 2
+                SetWindowPosRect(target.hwnd, target.l, target.t, tw, half)
+                spot := {l: target.l, t: target.t + half, r: target.r, b: target.b}
+            }
+            SetWindowPosRect(hwnd, spot.l, spot.t, spot.r - spot.l, spot.b - spot.t, false)
+            Log("crowded — split " target.hwnd " with " hwnd " into " spot.l "," spot.t)
+            return {l: spot.l, t: spot.t, r: spot.r, b: spot.b, kind: "split"}
+        }
+
+        ; Nothing eligible to split: small, non-overlapping window.
+        spot := FindSmallSpot(wa, occAll)
+        SetWindowPosRect(hwnd, spot.l, spot.t, spot.r - spot.l, spot.b - spot.t, false)
+        Log("crowded — small fallback at " spot.l "," spot.t)
+        return {l: spot.l, t: spot.t, r: spot.r, b: spot.b, kind: "small"}
+    }
+
+    ; normal window: center in the target work area
+    x := wa.left + (waW - winW) // 2
+    y := wa.top + (waH - winH) // 2
+    x := Max(x, wa.left)
+    y := Max(y, wa.top)
+    SetWindowPosRect(hwnd, x, y, winW, winH, false)   ; centered, not tiled: keep native rounding
+    Log("moved " hwnd " -> " x "," y " on monitor " Hex(targetMon))
+    return {l: x, t: y, r: x + winW, b: y + winH}
+}
+
+
+; ------------------------------------------------------------
+; Re-assert: apps undo placements — they restore their own saved
+; geometry, or maximize themselves right after showing. Hold the
+; slot we chose: re-apply the exact rect until it sticks.
+; desired = {l,t,r,b} rect, "" = maximized on the target monitor,
+; "none" = nothing to hold.
+; ------------------------------------------------------------
+ScheduleReassert(hwnd, targetMon, attempt, desired) {
+    ; de-escalating: 400ms, 600ms, 900ms, 1.4s, 2s, 2.8s — slow-restoring
+    ; apps (Windows Terminal restores its own geometry late) get held too
+    static delays := [400, 600, 900, 1400, 2000, 2800]
+    idx := Max(1, Min(delays.Length, delays.Length - attempt + 1))
+    QueueDeferred(hwnd, "reassert", targetMon, attempt, desired, delays[idx])
+}
+
+
+; deferred work runs from one persistent watchdog timer — one-shot
+; SetTimer closures proved unreliable when created inside hook callbacks
+QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 400) {
+    global gPending
+    for item in gPending
+        if (item.hwnd = hwnd && item.kind = kind)
+            return
+    gPending.Push({hwnd: hwnd, kind: kind, at: A_TickCount, delay: delay,
+                   mon: targetMon, attempt: attempt, desired: desired})
+}
+
+
+Reassert(hwnd, targetMon, attempt, desired) {
+    global
+    if !DllCall("IsWindow", "ptr", hwnd)
+        return
+    if (desired = "") {
+        if (WinGetMinMax(hwnd) = 1 && MonitorFromHwnd(hwnd) = targetMon)
+            return
+    } else {
+        cur := VisibleRect(hwnd)
+        if (WinGetMinMax(hwnd) != 1
+            && Abs(cur.left - desired.l) <= 8 && Abs(cur.top - desired.t) <= 8
+            && Abs(cur.right - desired.r) <= 8 && Abs(cur.bottom - desired.b) <= 8)
+            return
+    }
+    if (attempt <= 0) {
+        Log("gave up re-asserting " hwnd " (" WinGetProcessName(hwnd) ")")
+        return
+    }
+    Log("app undid the placement; re-asserting " hwnd " attempt " attempt)
+    if (desired != "") {
+        if (WinGetMinMax(hwnd) = 1)
+            WinRestoreGuarded(hwnd)
+        SetWindowPosRect(hwnd, desired.l, desired.t, desired.r - desired.l, desired.b - desired.t)
+    } else {
+        wa := MonitorWorkArea(targetMon)
+        WinRestoreGuarded(hwnd)
+        rc := VisibleRect(hwnd)
+        x := wa.left + ((wa.right - wa.left) - (rc.right - rc.left)) // 2
+        y := wa.top + ((wa.bottom - wa.top) - (rc.bottom - rc.top)) // 2
+        SetWindowPosRect(hwnd, x, y, rc.right - rc.left, rc.bottom - rc.top)
+        DllCall("ShowWindow", "ptr", hwnd, "int", SW_MAXIMIZE, "int")
+    }
+    ScheduleReassert(hwnd, targetMon, attempt - 1, desired)
+}
+
+
+; ------------------------------------------------------------
+; The decision itself
+; ------------------------------------------------------------
+HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
+    global gSeen, gRules, gEnabled, gPlacement
+
+    ; mark seen on FIRST encounter: every window is processed once by
+    ; the hook or the sweep (rejected ghosts included). Retries re-enter
+    ; with isRetry=true (no mark); hook events re-enter with
+    ; fromHook=true (seen-check bypassed — SHOW is always news).
+    transientRej := false
+    ok := IsManageableWindow(hwnd, isRetry, &transientRej, fromHook)
+    if !isRetry
+        gSeen[hwnd] := true
+    if transientRej {
+        ; birth state (cloaked/titleless): keep the seen-mark (the sweep
+        ; must not spin on it) and run an escalating retry chain — the
+        ; hook's SHOW event usually lands first anyway
+        if (retryAttempt < 4)
+            QueueDeferred(hwnd, "retry", 0, retryAttempt + 1, "", 400 * 2 ** (retryAttempt + 1))
+        return
+    }
+    if !ok
+        return
+    if (gSeen.Count > 400)
+        PruneSeen()
+    if !gEnabled
+        return
+
+    proc := StrLower(WinGetProcessName(hwnd))
+    rule := gRules.Has(proc) ? gRules[proc] : "cursor"
+
+    targetMon := 0
+    if (rule = "never")
+        return
+    else if (rule = "cursor") {
+        pt := CursorPoint()
+        targetMon := MonitorFromPointPacked(pt.x, pt.y)
+    } else if (SubStr(rule, 1, 8) = "monitor:") {
+        n := Integer(SubStr(rule, 9))
+        mons := MonitorList()
+        if (n >= 1 && n <= mons.Length)
+            targetMon := mons[n]
+        else
+            Log("monitor:" n " does not exist (" mons.Length " monitors)")
+    } else {
+        Log("unknown rule '" rule "' for " proc)
+    }
+
+    if !targetMon
+        return
+    ; center mode skips windows already on the right monitor;
+    ; snap mode still places them into a free slot
+    if (MonitorFromHwnd(hwnd) = targetMon && gPlacement != "snap")
+        return
+
+    wasOnTarget := (MonitorFromHwnd(hwnd) = targetMon)
+    if (gAgentQuiet && !IsPopupDialog(hwnd) && IsAgentWindow(hwnd)) {
+        QuietAgentWindow(hwnd, LeastCrowdedMonitor())
+        return
+    }
+    if MonitorProtected(targetMon, hwnd) {
+        ; A fullscreen game/video must not be covered by a snapped app — but
+        ; leaving the window completely alone lets Windows open it on ANY
+        ; monitor, so the user loses track of it. Land it on the cursor's
+        ; monitor at its own size instead: right viewport, no tiling, no
+        ; re-assert fighting the protected window.
+        Log("target monitor protected — moving " hwnd " to viewport " Hex(targetMon) " without tiling")
+        wa := MonitorWorkArea(targetMon)
+        waW := wa.right - wa.left, waH := wa.bottom - wa.top
+        wasMax := (WinGetMinMax(hwnd) = 1)
+        if wasMax
+            WinRestoreGuarded(hwnd)
+        rc := VisibleRect(hwnd)
+        winW := rc.right - rc.left, winH := rc.bottom - rc.top
+        x := wa.left + (waW - winW) // 2
+        y := wa.top + (waH - winH) // 2
+        SetWindowPosRect(hwnd, x, y, winW, winH, false)
+        if wasMax
+            DllCall("ShowWindow", "ptr", hwnd, "int", SW_MAXIMIZE, "int")
+        TrackPlacement(hwnd, targetMon, "")
+        ; Without foregrounding, Windows leaves the taskbar button on the
+        ; monitor the window was created on — exactly the "wrong taskbar"
+        ; symptom. This path used to return before reaching the normal
+        ; activation below.
+        if gActivateOnMove && !wasOnTarget
+            QueueDeferred(hwnd, "activate",,,, 350)
+        return
+    }
+    Log("new window " hwnd " (" proc " / " WinGetClass(hwnd) ") rule=" rule)
+    desired := MoveToMonitor(hwnd, targetMon, isRetry)
+    if (desired != "none")
+        TrackPlacement(hwnd, targetMon, desired)
+    if (desired != "none") {
+        kind := "cell"
+        if IsObject(desired) {
+            if desired.HasOwnProp("kind")
+                kind := desired.kind
+        } else if (desired = "") {
+            kind := "maximized"
+        }
+        ; Cell placements are usually undone by apps restoring geometry, so
+        ; hold them. Split placements get a shorter hold. Small/overlap
+        ; fallbacks are left alone — re-asserting them is the "keeps bumping"
+        ; behaviour the user sees on a full monitor.
+        if (kind = "cell")
+            ScheduleReassert(hwnd, targetMon, 6, desired)
+        else if (kind = "split")
+            ScheduleReassert(hwnd, targetMon, 3, desired)
+        if (kind = "cell") {
+            QueueDeferred(hwnd, "tidy", targetMon,,, 1400)
+        }
+        ; A window can be born on the cursor monitor yet still carry a taskbar
+        ; button from its parent's monitor. Foreground every freshly placed
+        ; window when activate_on_move is on, not just ones we moved ourselves.
+        if (desired != "" && gActivateOnMove)
+            QueueDeferred(hwnd, "activate",,,, 350)
+    }
+}
+
+
+PruneSeen() {
+    global gSeen
+    for hwnd in gSeen.Clone()
+        if !DllCall("IsWindow", "ptr", hwnd)
+            gSeen.Delete(hwnd)
+}
+
+
+; A cold start has an empty gSeen. The WinEvent hook only reports windows
+; that show AFTER it is installed, but the sweep sees the whole existing
+; desktop — without priming it would treat every already-open window as
+; "new" and yank them all to the cursor (then snap them into cells).
+WarmupSeen() {
+    global gSeen
+    for hwnd in WinGetList()
+        gSeen[hwnd] := true
+    Log("warmup: marked " gSeen.Count " pre-existing windows as seen")
+}
+
+
+; safety net: the WinEvent hook occasionally misses a window show on
+; this machine — sweep every 700ms and handle anything unseen. gSeen
+; makes both paths idempotent.
+SweepNewWindows() {
+    global gSeen, gEnabled
+    for hwnd in WinGetList() {
+        if gSeen.Has(hwnd)
+            continue
+        
+        if !DllCall("IsWindowVisible", "ptr", hwnd, "int")
+            continue
+        try HandleWindow(hwnd)
+        catch Error {
+            gSeen[hwnd] := true
+        }
+    }
+}
+
+
+OnWinShow(hHook, event, hwnd, idObject, idChild, eventThread, eventTime) {
+    ; OBJID_WINDOW (0) with index 0 marks the window object itself
+    if (idObject != 0 || idChild != 0)
+        return
+    try HandleWindow(hwnd, false, true)
+    catch Error as err {
+        ; any throw here silently drops the window — always log it
+        try Log("HOOK ERROR hwnd=" hwnd ": " err.Message " in " err.What)
+        gSeen[hwnd] := true
+    }
+}
+
+
+Watchdog() {
+    global gPending, gLastActive, gDragActive
+    MaintainGroups()
+    PollAgentCommands()
+    RestoreWatch()
+    fg := WinExist("A")
+    if (fg && fg != A_ScriptHwnd)
+        gLastActive[fg] := A_TickCount
+    if (gLastActive.Count > 400)
+        for h in gLastActive.Clone()
+            if !DllCall("IsWindow", "ptr", h)
+                gLastActive.Delete(h)
+    if (gPending.Length = 0)
+        return
+    now := A_TickCount
+    remaining := []
+    for item in gPending {
+        if (now - item.at < item.delay) {
+            remaining.Push(item)
+            continue
+        }
+        ; A live drag must not be fought by placement work — that is the lag
+        ; and the "keeps moving back" behaviour while dragging across monitors.
+        if (gDragActive && (item.kind = "reassert" || item.kind = "tidy")) {
+            remaining.Push(item)
+            continue
+        }
+        if (item.kind = "retry") {
+            HandleWindow(item.hwnd, true, false, item.attempt)
+        } else if (item.kind = "restore") {
+            RePlaceRestored(item.hwnd, item.mon)
+        } else if (item.kind = "tidy") {
+            TidyGrid(item.mon)
+        } else if (item.kind = "hotkeys") {
+            RegisterHotkeys(item.attempt)
+        } else if (item.kind = "activate") {
+            ActivateForTaskbar(item.hwnd)
+        } else {
+            Reassert(item.hwnd, item.mon, item.attempt, item.desired)
+        }
+    }
+    gPending := remaining
+}

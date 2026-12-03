@@ -4,7 +4,6 @@ src/openhere.log
 
 # build artifacts
 dist/
-tools/
 *.zip
 
 # test artifacts (screenshots contain the user's desktop)
