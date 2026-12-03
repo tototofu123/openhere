@@ -7,6 +7,14 @@ dist/*
 !dist/OpenHere.ahk
 *.zip
 
+# local-only compiler/icon/validation tools
+tools/Ahk2Exe-master/
+tools/Ahk2Exe.exe
+tools/ahk-v2/
+tools/build.ps1
+tools/make-icons.ps1
+tools/validate.ps1
+
 # test artifacts (screenshots contain the user's desktop)
 tests/*.png
 *.txt
