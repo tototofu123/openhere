@@ -730,11 +730,15 @@ FindSmallSpot(wa, obstacles) {
 
 
 ; ------------------------------------------------------------
-; Snap-tidy: windows already living in a grid cell get flushed
-; exactly to the cell edges. Apps drift after birth (session
-; restore, self-centering); this is what makes it LOOK snapped.
-; Only touches near-members: center inside the cell, size within
-; 30% of the cell — never yoinks unrelated windows.
+; Snap-tidy: windows already living in the grid get flushed exactly to
+; the slot edges. Apps drift after birth (session restore, self-centering);
+; this is what makes it LOOK snapped.
+;
+; A window can cover several slots — a full-width PDF owns a whole row of
+; a 2x3 grid. Union the cells it covers before comparing sizes, otherwise
+; those spanning windows are never tidied and stay a few pixels off the
+; monitor edge. Only near-members are touched: center inside the union,
+; size within 30%, so unrelated floating windows are left alone.
 ; ------------------------------------------------------------
 TidyGrid(targetMon) {
     global
@@ -743,22 +747,41 @@ TidyGrid(targetMon) {
     grid := DetectGrid(occ, wa)
     if (grid = "")
         return
-    for cell in GridCells(grid, wa) {
-        cellW := cell.r - cell.l
-        cellH := cell.b - cell.t
-        for w in occ {
-            cx := (w.l + w.r) / 2
-            cy := (w.t + w.b) / 2
-            if (cx < cell.l || cx > cell.r || cy < cell.t || cy > cell.b)
+    cells := GridCells(grid, wa)
+    for w in occ {
+        l := 0, t := 0, r := 0, b := 0, n := 0
+        for cell in cells {
+            ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
+            orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
+            if (orr <= ol || ob <= ot)
                 continue
-            if (Abs((w.r - w.l) - cellW) > cellW * 0.3 || Abs((w.b - w.t) - cellH) > cellH * 0.3)
+            cover := (orr - ol) * (ob - ot) / ((cell.r - cell.l) * (cell.b - cell.t))
+            if (cover < 0.5)
                 continue
-            if (Abs(w.l - cell.l) <= 3 && Abs(w.t - cell.t) <= 3
-                && Abs(w.r - cell.r) <= 3 && Abs(w.b - cell.b) <= 3)
-                continue
-            SetWindowPosRect(w.hwnd, cell.l, cell.t, cellW, cellH)
-            Log("tidied " w.hwnd " flush into " GridName(grid) " cell")
+            if (!n || cell.l < l)
+                l := cell.l
+            if (!n || cell.t < t)
+                t := cell.t
+            if (!n || cell.r > r)
+                r := cell.r
+            if (!n || cell.b > b)
+                b := cell.b
+            n++
         }
+        if !n
+            continue
+        cx := (w.l + w.r) / 2, cy := (w.t + w.b) / 2
+        if (cx < l || cx > r || cy < t || cy > b)
+            continue
+        slotW := r - l, slotH := b - t
+        if (Abs((w.r - w.l) - slotW) > slotW * 0.3
+            || Abs((w.b - w.t) - slotH) > slotH * 0.3)
+            continue
+        if (Abs(w.l - l) <= 3 && Abs(w.t - t) <= 3
+            && Abs(w.r - r) <= 3 && Abs(w.b - b) <= 3)
+            continue
+        SetWindowPosRect(w.hwnd, l, t, slotW, slotH)
+        Log("tidied " w.hwnd " flush into " GridName(grid) " slots")
     }
 }
 ; ---- end lib\grid.ahk ----
@@ -1221,8 +1244,8 @@ Reassert(hwnd, targetMon, attempt, desired) {
     } else {
         cur := VisibleRect(hwnd)
         if (WinGetMinMax(hwnd) != 1
-            && Abs(cur.left - desired.l) <= 8 && Abs(cur.top - desired.t) <= 8
-            && Abs(cur.right - desired.r) <= 8 && Abs(cur.bottom - desired.b) <= 8)
+            && Abs(cur.left - desired.l) <= 3 && Abs(cur.top - desired.t) <= 3
+            && Abs(cur.right - desired.r) <= 3 && Abs(cur.bottom - desired.b) <= 3)
             return
     }
     if (attempt <= 0) {

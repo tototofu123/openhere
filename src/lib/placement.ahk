@@ -307,8 +307,8 @@ Reassert(hwnd, targetMon, attempt, desired) {
     } else {
         cur := VisibleRect(hwnd)
         if (WinGetMinMax(hwnd) != 1
-            && Abs(cur.left - desired.l) <= 8 && Abs(cur.top - desired.t) <= 8
-            && Abs(cur.right - desired.r) <= 8 && Abs(cur.bottom - desired.b) <= 8)
+            && Abs(cur.left - desired.l) <= 3 && Abs(cur.top - desired.t) <= 3
+            && Abs(cur.right - desired.r) <= 3 && Abs(cur.bottom - desired.b) <= 3)
             return
     }
     if (attempt <= 0) {
