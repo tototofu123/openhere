@@ -1511,8 +1511,12 @@ RestoreWatch() {
         return
     for hwnd, st in gMaxState.Clone() {
         if !DllCall("IsWindow", "ptr", hwnd) {
-            gMaxState.Delete(hwnd)
-            gRestoreGuard.Delete(hwnd)
+            ; gRestoreGuard only has entries for windows OpenHere itself
+            ; restored, so deleting blindly throws on every other window.
+            if gMaxState.Has(hwnd)
+                gMaxState.Delete(hwnd)
+            if gRestoreGuard.Has(hwnd)
+                gRestoreGuard.Delete(hwnd)
             continue
         }
         mm := WinGetMinMax(hwnd)
