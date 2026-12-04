@@ -73,6 +73,7 @@ SHELL_PROCESSES := [
 gSeen := Map()          ; hwnd -> true (already handled)
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
+gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)
 gMaxState := Map()      ; hwnd -> {mm, full, mon, desired} for windows we placed
 gRestoreGuard := Map()  ; hwnd -> tick when OpenHere itself restored the window
 
@@ -957,6 +958,16 @@ IsManageableWindow(hwnd, isRetry := false, &transientRej := false, fromHook := f
         return false
     if !DllCall("IsWindowVisible", "ptr", hwnd, "int")
         return false
+    ; Popups and translate bubbles are small and often appear mid-creation.
+    ; Snapping one into a full cell (which Edge then undoes) is the visible
+    ; bouncing. Treat a tiny window as a birth state and retry it instead.
+    rc := VisibleRect(hwnd)
+    wa := MonitorWorkArea(MonitorFromHwnd(hwnd))
+    if ((rc.right - rc.left) * (rc.bottom - rc.top)
+        < 0.08 * (wa.right - wa.left) * (wa.bottom - wa.top)) {
+        transientRej := true
+        return false
+    }
     ; top-level only
     if DllCall("GetAncestor", "ptr", hwnd, "uint", GA_ROOT, "ptr") != hwnd
         return false
@@ -1274,7 +1285,13 @@ Reassert(hwnd, targetMon, attempt, desired) {
 ; The decision itself
 ; ------------------------------------------------------------
 HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
-    global gSeen, gRules, gEnabled, gPlacement
+    global gSeen, gRules, gEnabled, gPlacement, gPlaceAt
+
+    ; A browser can fire several SHOW events for one window (tabs, popups,
+    ; translate bubbles). Re-placing on each one is the visible "bouncing and
+    ; readjusting". Give a window a short cooldown after its placement.
+    if (!isRetry && gPlaceAt.Has(hwnd) && A_TickCount - gPlaceAt[hwnd] < 1800)
+        return
 
     ; mark seen on FIRST encounter: every window is processed once by
     ; the hook or the sweep (rejected ghosts included). Retries re-enter
@@ -1361,8 +1378,10 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     }
     Log("new window " hwnd " (" proc " / " WinGetClass(hwnd) ") rule=" rule)
     desired := MoveToMonitor(hwnd, targetMon, isRetry)
-    if (desired != "none")
+    if (desired != "none") {
+        gPlaceAt[hwnd] := A_TickCount
         TrackPlacement(hwnd, targetMon, desired)
+    }
     if (desired != "none") {
         kind := "cell"
         if IsObject(desired) {
@@ -1382,20 +1401,23 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         if (kind = "cell") {
             QueueDeferred(hwnd, "tidy", targetMon,,, 1400)
         }
-        ; A window can be born on the cursor monitor yet still carry a taskbar
-        ; button from its parent's monitor. Foreground every freshly placed
-        ; window when activate_on_move is on, not just ones we moved ourselves.
-        if (desired != "" && gActivateOnMove)
+        ; Only foreground when we actually moved the window between monitors.
+        ; Doing it for every placement sends a Win+Shift+Arrow round trip —
+        ; that visibly bounces windows, especially browser popups and tabs.
+        if (desired != "" && gActivateOnMove && !wasOnTarget)
             QueueDeferred(hwnd, "activate",,,, 350)
     }
 }
 
 
 PruneSeen() {
-    global gSeen
+    global gSeen, gPlaceAt
     for hwnd in gSeen.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gSeen.Delete(hwnd)
+    for hwnd, at in gPlaceAt.Clone()
+        if (!DllCall("IsWindow", "ptr", hwnd) || A_TickCount - at > 60000)
+            gPlaceAt.Delete(hwnd)
 }
 
 

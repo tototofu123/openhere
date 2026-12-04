@@ -73,6 +73,7 @@ SHELL_PROCESSES := [
 gSeen := Map()          ; hwnd -> true (already handled)
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
+gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)
 gMaxState := Map()      ; hwnd -> {mm, full, mon, desired} for windows we placed
 gRestoreGuard := Map()  ; hwnd -> tick when OpenHere itself restored the window
 
