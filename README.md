@@ -179,3 +179,11 @@ This is [idea 032](https://github.com/tototofu123/ideas) — *"the window goes t
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+Lai Man To, AI engineer, Hong Kong. HKUST Computer Engineering and AI, graduating spring 2027.
+
+- Portfolio: https://tototofu.com
+- Portfolio: https://lai.codes
+- Projects hub: https://tototofu123.github.io/
