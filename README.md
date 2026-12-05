@@ -115,7 +115,9 @@ Windows tells us when a top-level window shows (`SetWinEventHook`, `EVENT_OBJECT
 
 Two filters proved load-bearing during testing: cloaked-ghost filtering (modern Windows creates invisible UWP/XAML windows constantly) and a deferred title check (Win11 Notepad shows its window before setting its title, so it gets one 400 ms retry instead of being rejected).
 
-Dragging a window highlights the cell it will land in. Dropping it on a free cell snaps it there; dropping it on a taken cell halves that cell's window along its longer edge and puts the dragged window in the half under the cursor. On a portrait monitor that turns two stacked full-width windows into a side-by-side pair — drag the middle window onto the top one and the top row splits left/right.
+Dragging a window highlights the cell it will land in. Dropping it on a free cell snaps it there; dropping it on a taken cell halves that cell's window along its longer edge and puts the dragged window in the half under the cursor. On a portrait monitor that turns two stacked full-width windows into a side-by-side pair — drag the middle window onto the top one and the top row splits left/right. The highlight is click-through, so it never swallows the click that ends the drag.
+
+Some apps refuse to shrink below their own minimum size — a Chromium-based app that wants 800 px will not fit in a 720 px half of a 1440 px portrait monitor. When that happens, the constrained window keeps its size and its partner gives up the space, so the pair still fits inside the original slot instead of overlapping.
 
 ## Testing
 
@@ -173,6 +175,7 @@ AutoHotkey64.exe /ErrorStdOut tools\test-drag-split.ahk
 
 - **v0.4** — compiled single-exe distribution, GitHub Release download, icon.
 - **v1.0.0** — modular source, single-file release build, slot ladder, restore re-placement, taskbar button fixes. Done.
+- **v1.0.1** — drag-to-split, click-through drag highlight, minimum-size aware splits, popup-bounce cooldown. Done.
 - **later** — per-group persistence across restarts, drag-to-reorder tabs, per-monitor snap-style presets, experimental shell-surface following (Start/search).
 
 ## Origin
