@@ -185,14 +185,18 @@ FinishDrag() {
         if (gDragSplitHwnd && IsObject(gDragSplitRect)
             && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
             keep := gDragSplitRect
-            SetWindowPosRect(gDragSplitHwnd, keep.l, keep.t, keep.r - keep.l, keep.b - keep.t)
+            FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
             TrackPlacement(gDragSplitHwnd, gDragMon, keep)
+            TrackPlacement(hwnd, gDragMon, cell)
             gSplitAt[gDragSplitHwnd] := A_TickCount
-            Log("drag: halved " gDragSplitHwnd " to " keep.l "," keep.t)
+            Log("drag: split " gDragSplitHwnd " with " hwnd
+                " -> " keep.l "," keep.t "->" keep.r "," keep.b
+                " / " cell.l "," cell.t "->" cell.r "," cell.b)
+        } else {
+            SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
+            TrackPlacement(hwnd, gDragMon, cell)
+            Log("drag: snapped " hwnd " into " cell.l "," cell.t " on " Hex(gDragMon))
         }
-        SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
-        TrackPlacement(hwnd, gDragMon, cell)
-        Log("drag: snapped " hwnd " into " cell.l "," cell.t " on " Hex(gDragMon))
         ; Windows pins a taskbar button to the monitor where the drag started.
         ; SetWindowPos does not move it, so refresh after a cross-monitor drop.
         if (gDragStartMon && gDragStartMon != MonitorFromHwnd(hwnd))

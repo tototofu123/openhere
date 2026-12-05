@@ -67,6 +67,42 @@ tiny := {l: 2560, t: 155, r: 2760, b: 395}
 occT := [{hwnd: 9, l: 2560, t: 155, r: 2760, b: 395, solid: true}]
 Check(FindDragSplit(tiny, occT, 2660, 275) = 0, "tiny cell is not split")
 
+; --- minimum-size partners give up the space
+a := {l: 2560, t: 155, r: 3280, b: 992}
+b := {l: 3280, t: 155, r: 4000, b: 992}
+ResolveSplitSizes(a, b, {left: 2560, right: 3360}, {left: 3280, right: 4000})
+Check(a.r = 3360 && b.l = 3360 && b.r = 4000, "left window overflowing its half shrinks its right partner")
+
+a := {l: 2560, t: 155, r: 3280, b: 992}
+b := {l: 3280, t: 155, r: 4000, b: 992}
+ResolveSplitSizes(a, b, {left: 2560, right: 3280}, {left: 3280, right: 4080})
+Check(a.r = 3200 && b.l = 3200 && b.r = 4000, "right window with an 800px min width is anchored to the monitor edge")
+
+a := {l: 2560, t: 155, r: 3280, b: 992}
+b := {l: 3280, t: 155, r: 4000, b: 992}
+ResolveSplitSizes(a, b, {left: 2480, right: 3280}, {left: 3280, right: 4000})
+Check(a.l = 2560 && a.r = 3360 && b.l = 3360, "left window past the left edge is anchored and its partner shrinks")
+
+a := {l: 0, t: 0, r: 1280, b: 764}
+b := {l: 0, t: 764, r: 1280, b: 1528}
+ResolveSplitSizes(a, b, {top: 0, bottom: 840}, {top: 764, bottom: 1528})
+Check(a.b = 840 && b.t = 840, "top window's min height pushes the bottom window down")
+
+a := {l: 0, t: 0, r: 1280, b: 764}
+b := {l: 0, t: 764, r: 1280, b: 1528}
+ResolveSplitSizes(a, b, {top: 0, bottom: 764}, {top: 764, bottom: 1628})
+Check(a.b = 664 && b.t = 664 && b.b = 1528, "bottom window's min height is anchored to the monitor edge")
+
+a := {l: 0, t: 0, r: 1280, b: 764}
+b := {l: 0, t: 764, r: 1280, b: 1528}
+ResolveSplitSizes(a, b, {top: 0, bottom: 764}, {top: 764, bottom: 1528})
+Check(a.b = 764 && b.t = 764, "a clean split is left alone")
+
+a := {l: 2560, t: 155, r: 3280, b: 992}
+b := {l: 3280, t: 155, r: 4000, b: 992}
+ResolveSplitSizes(a, b, {left: 2560, right: 5000}, {left: 3280, right: 4000})
+Check(b.l = 3680 && a.r = 3680, "shrink stops at a 320px minimum for the partner")
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-drag-split.txt")
 ExitApp(fail ? 1 : 0)

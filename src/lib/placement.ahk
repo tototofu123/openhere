@@ -249,15 +249,19 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
             tw := target.r - target.l, th := target.b - target.t
             if (tw >= th) {
                 half := tw // 2
-                SetWindowPosRect(target.hwnd, target.l, target.t, half, th)
+                keep := {l: target.l, t: target.t, r: target.l + half, b: target.b}
                 spot := {l: target.l + half, t: target.t, r: target.r, b: target.b}
             } else {
                 half := th // 2
-                SetWindowPosRect(target.hwnd, target.l, target.t, tw, half)
+                keep := {l: target.l, t: target.t, r: target.r, b: target.t + half}
                 spot := {l: target.l, t: target.t + half, r: target.r, b: target.b}
             }
-            SetWindowPosRect(hwnd, spot.l, spot.t, spot.r - spot.l, spot.b - spot.t, false)
-            Log("crowded — split " target.hwnd " with " hwnd " into " spot.l "," spot.t)
+            ; Windows with a minimum size keep theirs; the partner gives up
+            ; the overlap so the two still fit inside the original slot.
+            FitSplitPair(target.hwnd, keep, hwnd, spot)
+            Log("crowded — split " target.hwnd " with " hwnd
+                " -> " keep.l "," keep.t "->" keep.r "," keep.b
+                " / " spot.l "," spot.t "->" spot.r "," spot.b)
             return {l: spot.l, t: spot.t, r: spot.r, b: spot.b, kind: "split"}
         }
 

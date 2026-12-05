@@ -787,6 +787,89 @@ TidyGrid(targetMon) {
         Log("tidied " w.hwnd " flush into " GridName(grid) " slots")
     }
 }
+
+
+; ------------------------------------------------------------
+; Split partners with a minimum size
+;
+; Chrome-style apps and terminals refuse to shrink below their own
+; minimum width/height. If one side of a split ends up wider than the
+; slot we gave it, it would overlap its neighbour. Move the shared edge
+; to that side's real edge instead, shrinking the partner. The window
+; with the constraint keeps its size; the other one gives up the space.
+; ------------------------------------------------------------
+ResolveSplitSizes(a, b, actualA, actualB) {
+    static MIN_W := 320, MIN_H := 240
+    horizontal := (Abs(a.r - b.l) <= 8 || Abs(b.r - a.l) <= 8)
+    if horizontal {
+        leftFirst := (a.l < b.l)
+        L := leftFirst ? a : b
+        R := leftFirst ? b : a
+        hL := leftFirst ? actualA : actualB
+        hR := leftFirst ? actualB : actualA
+        outerL := Min(a.l, b.l), outerR := Max(a.r, b.r)
+        rightOver := hR.right - outerR
+        leftOver := outerL - hL.left
+        if (rightOver > 0) {
+            ; The right window insists on being wider than its half. Anchor
+            ; its right edge and take the extra width from the left window.
+            edge := Max(L.l + MIN_W, outerR - (hR.right - hR.left))
+            L.l := outerL, L.r := edge
+            R.l := edge, R.r := outerR
+        } else if (leftOver > 0) {
+            edge := Min(R.r - MIN_W, outerL + (hL.right - hL.left))
+            L.l := outerL, L.r := edge
+            R.l := edge, R.r := outerR
+        } else {
+            overlap := hL.right - hR.left
+            if (overlap > 0) {
+                overL := hL.right - L.r, overR := L.r - hR.left
+                edge := overL >= overR ? hL.right : hR.left
+                edge := Max(L.l + MIN_W, Min(edge, R.r - MIN_W))
+                L.r := edge, R.l := edge
+            }
+        }
+    } else {
+        topFirst := (a.t < b.t)
+        T := topFirst ? a : b
+        B := topFirst ? b : a
+        vT := topFirst ? actualA : actualB
+        vB := topFirst ? actualB : actualA
+        outerT := Min(a.t, b.t), outerB := Max(a.b, b.b)
+        bottomOver := vB.bottom - outerB
+        topOver := outerT - vT.top
+        if (bottomOver > 0) {
+            edge := Max(T.t + MIN_H, outerB - (vB.bottom - vB.top))
+            T.t := outerT, T.b := edge
+            B.t := edge, B.b := outerB
+        } else if (topOver > 0) {
+            edge := Min(B.b - MIN_H, outerT + (vT.bottom - vT.top))
+            T.t := outerT, T.b := edge
+            B.t := edge, B.b := outerB
+        } else {
+            overlap := vT.bottom - vB.top
+            if (overlap > 0) {
+                overT := vT.bottom - T.b, overB := T.b - vB.top
+                edge := overT >= overB ? vT.bottom : vB.top
+                edge := Max(T.t + MIN_H, Min(edge, B.b - MIN_H))
+                T.b := edge, B.t := edge
+            }
+        }
+    }
+}
+
+
+; Place a split pair, then reconcile their real edges with the slots.
+; Rect objects are mutated in place so callers can track the final size.
+FitSplitPair(hwndA, a, hwndB, b) {
+    SetWindowPosRect(hwndA, a.l, a.t, a.r - a.l, a.b - a.t)
+    SetWindowPosRect(hwndB, b.l, b.t, b.r - b.l, b.b - b.t)
+    Loop 2 {
+        ResolveSplitSizes(a, b, VisibleRect(hwndA), VisibleRect(hwndB))
+        SetWindowPosRect(hwndA, a.l, a.t, a.r - a.l, a.b - a.t)
+        SetWindowPosRect(hwndB, b.l, b.t, b.r - b.l, b.b - b.t)
+    }
+}
 ; ---- end lib\grid.ahk ----
 ; ---- begin lib\agents.ahk ----
 ; OpenHere — agents module
@@ -1189,15 +1272,19 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
             tw := target.r - target.l, th := target.b - target.t
             if (tw >= th) {
                 half := tw // 2
-                SetWindowPosRect(target.hwnd, target.l, target.t, half, th)
+                keep := {l: target.l, t: target.t, r: target.l + half, b: target.b}
                 spot := {l: target.l + half, t: target.t, r: target.r, b: target.b}
             } else {
                 half := th // 2
-                SetWindowPosRect(target.hwnd, target.l, target.t, tw, half)
+                keep := {l: target.l, t: target.t, r: target.r, b: target.t + half}
                 spot := {l: target.l, t: target.t + half, r: target.r, b: target.b}
             }
-            SetWindowPosRect(hwnd, spot.l, spot.t, spot.r - spot.l, spot.b - spot.t, false)
-            Log("crowded — split " target.hwnd " with " hwnd " into " spot.l "," spot.t)
+            ; Windows with a minimum size keep theirs; the partner gives up
+            ; the overlap so the two still fit inside the original slot.
+            FitSplitPair(target.hwnd, keep, hwnd, spot)
+            Log("crowded — split " target.hwnd " with " hwnd
+                " -> " keep.l "," keep.t "->" keep.r "," keep.b
+                " / " spot.l "," spot.t "->" spot.r "," spot.b)
             return {l: spot.l, t: spot.t, r: spot.r, b: spot.b, kind: "split"}
         }
 
@@ -1808,14 +1895,18 @@ FinishDrag() {
         if (gDragSplitHwnd && IsObject(gDragSplitRect)
             && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
             keep := gDragSplitRect
-            SetWindowPosRect(gDragSplitHwnd, keep.l, keep.t, keep.r - keep.l, keep.b - keep.t)
+            FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
             TrackPlacement(gDragSplitHwnd, gDragMon, keep)
+            TrackPlacement(hwnd, gDragMon, cell)
             gSplitAt[gDragSplitHwnd] := A_TickCount
-            Log("drag: halved " gDragSplitHwnd " to " keep.l "," keep.t)
+            Log("drag: split " gDragSplitHwnd " with " hwnd
+                " -> " keep.l "," keep.t "->" keep.r "," keep.b
+                " / " cell.l "," cell.t "->" cell.r "," cell.b)
+        } else {
+            SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
+            TrackPlacement(hwnd, gDragMon, cell)
+            Log("drag: snapped " hwnd " into " cell.l "," cell.t " on " Hex(gDragMon))
         }
-        SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
-        TrackPlacement(hwnd, gDragMon, cell)
-        Log("drag: snapped " hwnd " into " cell.l "," cell.t " on " Hex(gDragMon))
         ; Windows pins a taskbar button to the monitor where the drag started.
         ; SetWindowPos does not move it, so refresh after a cross-monitor drop.
         if (gDragStartMon && gDragStartMon != MonitorFromHwnd(hwnd))
