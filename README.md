@@ -115,6 +115,8 @@ Windows tells us when a top-level window shows (`SetWinEventHook`, `EVENT_OBJECT
 
 Two filters proved load-bearing during testing: cloaked-ghost filtering (modern Windows creates invisible UWP/XAML windows constantly) and a deferred title check (Win11 Notepad shows its window before setting its title, so it gets one 400 ms retry instead of being rejected).
 
+Dragging a window highlights the cell it will land in. Dropping it on a free cell snaps it there; dropping it on a taken cell halves that cell's window along its longer edge and puts the dragged window in the half under the cursor. On a portrait monitor that turns two stacked full-width windows into a side-by-side pair — drag the middle window onto the top one and the top row splits left/right.
+
 ## Testing
 
 `tests/` contains a PowerShell harness that places the cursor on a chosen monitor (geometry-based, since `EnumDisplayMonitors` order is not stable), launches an app, and asserts which monitor the new window landed on:
@@ -155,9 +157,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-single.ps1
 AutoHotkey64.exe /ErrorStdOut /validate src\OpenHere.ahk
 AutoHotkey64.exe /ErrorStdOut /validate dist\OpenHere.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-grid.ahk
+AutoHotkey64.exe /ErrorStdOut tools\test-drag-split.ahk
 ```
 
-`tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, and the browser split rule. It writes results to `%TEMP%\oh-test-grid.txt` and exits non-zero on failure.
+`tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, and the browser split rule. `tools/test-drag-split.ahk` checks which half a drop takes on portrait and landscape cells, and that empty or tiny cells are never split. Both write results to `%TEMP%` and exit non-zero on failure.
 
 ## Known limitations
 

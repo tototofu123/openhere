@@ -99,6 +99,8 @@ gDragMon := 0
 gDragStartMon := 0
 gDragOverlay := 0
 gDragLastCellKey := ""
+gDragSplitHwnd := 0       ; occupant to halve when dropping on a taken cell
+gDragSplitRect := 0       ; the half that occupant keeps
 
 ; ---- grouping (idea: like agent-bus rooms — a name, members, one speaker)
 gGroups := []           ; live groups: {members, active, cell, gui, shown, offset, needRender}

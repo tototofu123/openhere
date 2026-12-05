@@ -8,7 +8,7 @@
 ; possible to refill a cell after another window was closed.
 ; ------------------------------------------------------------
 DragWatch() {
-    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect
     if !GetKeyState("LButton", "P") {
         if gDragHwnd
             FinishDrag()
@@ -52,19 +52,39 @@ DragWatch() {
     occ := CollectOccupied(mon, gDragHwnd, wa)
     grid := DetectGrid(occ, wa)
     found := 0, bestDist := 0
+    gDragSplitHwnd := 0, gDragSplitRect := 0
     if (grid != "") {
-        ; Highlight the slot the window would land in. If the cursor is
-        ; over a taken slot, aim at the nearest free one so there is
-        ; always a blue target while the user is moving the window.
-        for cell in GridCells(grid, wa) {
-            if CellOccupied(cell, occ)
+        cells := GridCells(grid, wa)
+        ; The cell under the cursor wins. When it is taken, halve its
+        ; window instead of looking elsewhere: that is the only way to
+        ; turn two stacked full-width windows into a side-by-side pair.
+        for cell in cells {
+            if (mx < cell.l || mx > cell.r || my < cell.t || my > cell.b)
                 continue
-            cx := (cell.l + cell.r) // 2, cy := (cell.t + cell.b) // 2
-            dx := Max(0, Abs(mx - cx) - (cell.r - cell.l) // 2)
-            dy := Max(0, Abs(my - cy) - (cell.b - cell.t) // 2)
-            d := dx * dx + dy * dy
-            if (!found || d < bestDist) {
-                found := cell, bestDist := d
+            if !CellOccupied(cell, occ) {
+                found := cell
+            } else {
+                sd := FindDragSplit(cell, occ, mx, my)
+                if sd {
+                    found := sd.spot
+                    gDragSplitHwnd := sd.hwnd
+                    gDragSplitRect := sd.other
+                }
+            }
+            break
+        }
+        ; Cursor outside the grid, or an unsplittable cell: nearest free slot.
+        if !found {
+            for cell in cells {
+                if CellOccupied(cell, occ)
+                    continue
+                cx := (cell.l + cell.r) // 2, cy := (cell.t + cell.b) // 2
+                dx := Max(0, Abs(mx - cx) - (cell.r - cell.l) // 2)
+                dy := Max(0, Abs(my - cy) - (cell.b - cell.t) // 2)
+                d := dx * dx + dy * dy
+                if (!found || d < bestDist) {
+                    found := cell, bestDist := d
+                }
             }
         }
     }
@@ -80,6 +100,49 @@ DragWatch() {
         gDragLastCellKey := key
         ShowDragOverlay(found)
     }
+}
+
+
+; Halve the window that owns a taken cell. Returns the half the dragged
+; window should take, plus the half its current owner keeps. Split along
+; the longer edge, so a full-width row on a portrait monitor becomes two
+; side-by-side windows. The cursor picks which side it lands on.
+FindDragSplit(cell, occ, mx, my) {
+    target := 0
+    for w in occ {
+        if (Abs(w.l - cell.l) <= 8 && Abs(w.t - cell.t) <= 8
+            && Abs(w.r - cell.r) <= 8 && Abs(w.b - cell.b) <= 8) {
+            target := w
+            break
+        }
+    }
+    if !target
+        return 0
+    cw := cell.r - cell.l, ch := cell.b - cell.t
+    if (cw >= ch) {
+        half := cw // 2
+        if (half < 320 || ch < 240)
+            return 0
+        if (mx < cell.l + half) {
+            spot := {l: cell.l, t: cell.t, r: cell.l + half, b: cell.b}
+            keep := {l: cell.l + half, t: cell.t, r: cell.r, b: cell.b}
+        } else {
+            spot := {l: cell.l + half, t: cell.t, r: cell.r, b: cell.b}
+            keep := {l: cell.l, t: cell.t, r: cell.l + half, b: cell.b}
+        }
+    } else {
+        half := ch // 2
+        if (half < 240 || cw < 320)
+            return 0
+        if (my < cell.t + half) {
+            spot := {l: cell.l, t: cell.t, r: cell.r, b: cell.t + half}
+            keep := {l: cell.l, t: cell.t + half, r: cell.r, b: cell.b}
+        } else {
+            spot := {l: cell.l, t: cell.t + half, r: cell.r, b: cell.b}
+            keep := {l: cell.l, t: cell.t, r: cell.r, b: cell.t + half}
+        }
+    }
+    return {hwnd: target.hwnd, spot: spot, keep: keep}
 }
 
 
@@ -105,13 +168,20 @@ HideDragOverlay() {
 
 
 FinishDrag() {
-    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gPending
+    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gPending, gDragSplitHwnd, gDragSplitRect, gSplitAt
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
         hwnd := gDragHwnd
         cell := gDragCell
+        if (gDragSplitHwnd && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
+            keep := gDragSplitRect
+            SetWindowPosRect(gDragSplitHwnd, keep.l, keep.t, keep.r - keep.l, keep.b - keep.t)
+            TrackPlacement(gDragSplitHwnd, gDragMon, keep)
+            gSplitAt[gDragSplitHwnd] := A_TickCount
+            Log("drag: halved " gDragSplitHwnd " to " keep.l "," keep.t)
+        }
         SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
         TrackPlacement(hwnd, gDragMon, cell)
-        Log("drag: snapped " hwnd " into free cell on " Hex(gDragMon))
+        Log("drag: snapped " hwnd " into " cell.l "," cell.t " on " Hex(gDragMon))
         ; Windows pins a taskbar button to the monitor where the drag started.
         ; SetWindowPos does not move it, so refresh after a cross-monitor drop.
         if (gDragStartMon && gDragStartMon != MonitorFromHwnd(hwnd))
@@ -129,8 +199,10 @@ FinishDrag() {
 
 
 CancelDrag() {
-    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragLastCellKey
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect
     HideDragOverlay()
+    gDragSplitHwnd := 0
+    gDragSplitRect := 0
     gDragHwnd := 0
     gDragRect := 0
     gDragStartMon := 0
