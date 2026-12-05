@@ -52,6 +52,15 @@ Check(s && s.keep.t = 764 && s.keep.b = 1528, "owner keeps the bottom half")
 s := FindDragSplit(col, occL, 400, 1200)
 Check(s && s.spot.t = 764 && s.spot.b = 1528, "drop low takes the bottom half")
 
+; The DropTarget wrapper is what DragWatch actually consumes: verify it
+; hands back a real rect for the owner, not a stale scalar field.
+t := DragTargetFor(row, occ, 2800, 500)
+Check(t && IsObject(t.splitRect), "drop target carries an object for the kept half")
+Check(t && t.splitHwnd = 41 && t.splitRect.r = 4000, "drop target keeps the right half owner")
+Check(t && t.cell.l = 2560 && t.cell.r = 3280, "drop target takes the left half")
+t := DragTargetFor(row, [], 2800, 500)
+Check(t && t.cell = row && t.splitHwnd = 0, "free cell needs no split")
+
 ; No owner in the cell, or too small to halve: no split offered.
 Check(FindDragSplit(row, [], 2800, 500) = 0, "empty cell offers no split")
 tiny := {l: 2560, t: 155, r: 2760, b: 395}

@@ -61,15 +61,11 @@ DragWatch() {
         for cell in cells {
             if (mx < cell.l || mx > cell.r || my < cell.t || my > cell.b)
                 continue
-            if !CellOccupied(cell, occ) {
-                found := cell
-            } else {
-                sd := FindDragSplit(cell, occ, mx, my)
-                if sd {
-                    found := sd.spot
-                    gDragSplitHwnd := sd.hwnd
-                    gDragSplitRect := sd.other
-                }
+            t := DragTargetFor(cell, occ, mx, my)
+            if t {
+                found := t.cell
+                gDragSplitHwnd := t.splitHwnd
+                gDragSplitRect := t.splitRect
             }
             break
         }
@@ -100,6 +96,18 @@ DragWatch() {
         gDragLastCellKey := key
         ShowDragOverlay(found)
     }
+}
+
+
+; Resolve one hovered cell into a drop target. Free cell: snap into it.
+; Taken cell: halve its owner and take the half under the cursor.
+DragTargetFor(cell, occ, mx, my) {
+    if !CellOccupied(cell, occ)
+        return {cell: cell, splitHwnd: 0, splitRect: 0}
+    sd := FindDragSplit(cell, occ, mx, my)
+    if !sd
+        return 0
+    return {cell: sd.spot, splitHwnd: sd.hwnd, splitRect: sd.keep}
 }
 
 
@@ -151,7 +159,9 @@ ShowDragOverlay(cell) {
     if !gDragOverlay {
         ; -DPIScale keeps x/y/w/h in physical pixels, matching the cell rects
         ; on a mixed-DPI monitor without the overlay drifting away from it.
-        gDragOverlay := Gui("-DPIScale +AlwaysOnTop -Caption +ToolWindow +E0x08000000")
+        ; E0x20 = WS_EX_TRANSPARENT: clicks pass through the highlight to the
+        ; window underneath. Without it a stuck overlay blocks the whole area.
+        gDragOverlay := Gui("-DPIScale +AlwaysOnTop -Caption +ToolWindow +E0x08000000 +E0x20")
         gDragOverlay.BackColor := "00A0E9"
         WinSetTransparent(80, gDragOverlay)
     }
@@ -172,7 +182,8 @@ FinishDrag() {
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
         hwnd := gDragHwnd
         cell := gDragCell
-        if (gDragSplitHwnd && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
+        if (gDragSplitHwnd && IsObject(gDragSplitRect)
+            && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
             keep := gDragSplitRect
             SetWindowPosRect(gDragSplitHwnd, keep.l, keep.t, keep.r - keep.l, keep.b - keep.t)
             TrackPlacement(gDragSplitHwnd, gDragMon, keep)
