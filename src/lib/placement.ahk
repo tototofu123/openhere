@@ -85,6 +85,50 @@ IsBrowserProc(proc) {
 
 
 ; ------------------------------------------------------------
+; Placement bookkeeping.
+;
+; A window is placed exactly once. Browsers fire SHOW again when the
+; first tab paints, when a popup closes and when the window comes back
+; from the taskbar. Placing it a second time moved it into the NEXT
+; free cell — the hopping the user reports. The pid guards against a
+; recycled window handle pointing at a different app.
+; ------------------------------------------------------------
+MarkPlaced(hwnd, mon, desired) {
+    global gPlaced
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+    gPlaced[hwnd] := {pid: pid, mon: mon,
+                      desired: IsObject(desired)
+                          ? {l: desired.l, t: desired.t, r: desired.r, b: desired.b}
+                          : ""}
+}
+
+
+AlreadyPlaced(hwnd) {
+    global gPlaced
+    if !gPlaced.Has(hwnd)
+        return false
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+    if (gPlaced[hwnd].pid != pid) {          ; the handle was recycled
+        gPlaced.Delete(hwnd)
+        return false
+    }
+    return true
+}
+
+
+PrunePlaced() {
+    global gPlaced
+    if (gPlaced.Count = 0)
+        return
+    for hwnd in gPlaced.Clone()
+        if !DllCall("IsWindow", "ptr", hwnd)
+            gPlaced.Delete(hwnd)
+}
+
+
+; ------------------------------------------------------------
 ; Protected monitors: never snap new windows onto a monitor that is
 ; already fully occupied — a fullscreen/maximized window (covers >=95%
 ; of the FULL rect, taskbar included) or a media player covering >=70%.
@@ -259,6 +303,11 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
             ; Windows with a minimum size keep theirs; the partner gives up
             ; the overlap so the two still fit inside the original slot.
             FitSplitPair(target.hwnd, keep, hwnd, spot)
+            ; The partner just gave up half its slot. Hold that too, or the
+            ; app restores its old size and the two windows overlap again.
+            TrackPlacement(target.hwnd, targetMon, keep)
+            MarkPlaced(target.hwnd, targetMon, keep)
+            ScheduleReassert(target.hwnd, targetMon, 2, keep, 2)
             Log("crowded — split " target.hwnd " with " hwnd
                 " -> " keep.l "," keep.t "->" keep.r "," keep.b
                 " / " spot.l "," spot.t "->" spot.r "," spot.b)
@@ -286,50 +335,86 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
 ; ------------------------------------------------------------
 ; Re-assert: apps undo placements — they restore their own saved
 ; geometry, or maximize themselves right after showing. Hold the
-; slot we chose: re-apply the exact rect until it sticks.
+; slot we chose, but gently.
+;
+; Every correction is a visible jump, and an app that argues back for
+; eight seconds looks exactly like "bouncing". So: check three times,
+; correct at most twice, and stop as soon as the window is where we
+; want it. The first check waits for the app's late restore; the later
+; ones only confirm that it stayed put.
+;
+; attempt = corrections still allowed, checks = confirmations left
 ; desired = {l,t,r,b} rect, "" = maximized on the target monitor,
 ; "none" = nothing to hold.
 ; ------------------------------------------------------------
-ScheduleReassert(hwnd, targetMon, attempt, desired) {
-    ; de-escalating: 400ms, 600ms, 900ms, 1.4s, 2s, 2.8s — slow-restoring
-    ; apps (Windows Terminal restores its own geometry late) get held too
-    static delays := [400, 600, 900, 1400, 2000, 2800]
-    idx := Max(1, Min(delays.Length, delays.Length - attempt + 1))
-    QueueDeferred(hwnd, "reassert", targetMon, attempt, desired, delays[idx])
+ScheduleReassert(hwnd, targetMon, attempt, desired, checks := 3) {
+    global gPending
+    static delays := [1200, 1500, 2000]
+    delay := delays[Max(1, Min(delays.Length, 4 - checks))]
+    ; A newer hold replaces an older one for the same window: a window
+    ; that got split has a new shape, and the old hold would pull it
+    ; back to the slot it no longer owns.
+    for item in gPending {
+        if (item.hwnd = hwnd && item.kind = "reassert") {
+            item.mon := targetMon
+            item.attempt := attempt
+            item.desired := desired
+            item.checks := checks
+            item.at := A_TickCount
+            item.delay := delay
+            return
+        }
+    }
+    QueueDeferred(hwnd, "reassert", targetMon, attempt, desired, delay, checks)
 }
 
 
 ; deferred work runs from one persistent watchdog timer — one-shot
 ; SetTimer closures proved unreliable when created inside hook callbacks
-QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 400) {
+QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 400, checks := 0) {
     global gPending
     for item in gPending
         if (item.hwnd = hwnd && item.kind = kind)
             return
     gPending.Push({hwnd: hwnd, kind: kind, at: A_TickCount, delay: delay,
-                   mon: targetMon, attempt: attempt, desired: desired})
+                   mon: targetMon, attempt: attempt, desired: desired,
+                   checks: checks})
 }
 
 
-Reassert(hwnd, targetMon, attempt, desired) {
+Reassert(hwnd, targetMon, attempt, desired, checks := 1) {
     global
     if !DllCall("IsWindow", "ptr", hwnd)
         return
-    if (desired = "") {
-        if (WinGetMinMax(hwnd) = 1 && MonitorFromHwnd(hwnd) = targetMon)
-            return
-    } else {
-        cur := VisibleRect(hwnd)
-        if (WinGetMinMax(hwnd) != 1
-            && Abs(cur.left - desired.l) <= 3 && Abs(cur.top - desired.t) <= 3
-            && Abs(cur.right - desired.r) <= 3 && Abs(cur.bottom - desired.b) <= 3)
-            return
-    }
-    if (attempt <= 0) {
-        Log("gave up re-asserting " hwnd " (" WinGetProcessName(hwnd) ")")
+    ; The user moved the window to another monitor (Win+Shift+arrow, a drag
+    ; to the other screen). Pulling it back would be the "keeps moving back"
+    ; behaviour — leave it where the user put it.
+    if (MonitorFromHwnd(hwnd) != targetMon) {
+        Log("window " hwnd " moved to another monitor; not re-asserting")
         return
     }
-    Log("app undid the placement; re-asserting " hwnd " attempt " attempt)
+    if (desired = "") {
+        ok := (WinGetMinMax(hwnd) = 1 && MonitorFromHwnd(hwnd) = targetMon)
+    } else {
+        cur := VisibleRect(hwnd)
+        ok := (WinGetMinMax(hwnd) != 1
+            && Abs(cur.left - desired.l) <= 3 && Abs(cur.top - desired.t) <= 3
+            && Abs(cur.right - desired.r) <= 3 && Abs(cur.bottom - desired.b) <= 3)
+    }
+    if ok {
+        ; Keep watching: the app may restore its geometry a moment after
+        ; this check, and a window that was correct here can drift later.
+        if (checks > 1)
+            ScheduleReassert(hwnd, targetMon, attempt, desired, checks - 1)
+        return
+    }
+    if (attempt <= 0) {
+        Log("app keeps its own geometry for " hwnd
+            " (" WinGetProcessName(hwnd) "); letting it have it")
+        return
+    }
+    Log("app undid the placement; re-asserting " hwnd " ("
+        WinGetProcessName(hwnd) ")")
     if (desired != "") {
         if (WinGetMinMax(hwnd) = 1)
             WinRestoreGuarded(hwnd)
@@ -343,7 +428,8 @@ Reassert(hwnd, targetMon, attempt, desired) {
         SetWindowPosRect(hwnd, x, y, rc.right - rc.left, rc.bottom - rc.top)
         DllCall("ShowWindow", "ptr", hwnd, "int", SW_MAXIMIZE, "int")
     }
-    ScheduleReassert(hwnd, targetMon, attempt - 1, desired)
+    if (checks > 1)
+        ScheduleReassert(hwnd, targetMon, attempt - 1, desired, checks - 1)
 }
 
 
@@ -358,6 +444,16 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     ; readjusting". Give a window a short cooldown after its placement.
     if (!isRetry && gPlaceAt.Has(hwnd) && A_TickCount - gPlaceAt[hwnd] < 1800)
         return
+
+    ; Already placed by us? Then never place it again. A second SHOW (the
+    ; first tab painting, a popup closing, the window coming back from the
+    ; taskbar) used to move the window into the NEXT free cell — that is
+    ; the hopping the user reports. The slot it already owns stays its
+    ; own; putting a maximized window back is a separate path.
+    if (AlreadyPlaced(hwnd)) {
+        Log("window " hwnd " was already placed; leaving it where it is")
+        return
+    }
 
     ; mark seen on FIRST encounter: every window is processed once by
     ; the hook or the sweep (rejected ghosts included). Retries re-enter
@@ -434,6 +530,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         if wasMax
             DllCall("ShowWindow", "ptr", hwnd, "int", SW_MAXIMIZE, "int")
         TrackPlacement(hwnd, targetMon, "")
+        MarkPlaced(hwnd, targetMon, "")
         ; Without foregrounding, Windows leaves the taskbar button on the
         ; monitor the window was created on — exactly the "wrong taskbar"
         ; symptom. This path used to return before reaching the normal
@@ -447,6 +544,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     if (desired != "none") {
         gPlaceAt[hwnd] := A_TickCount
         TrackPlacement(hwnd, targetMon, desired)
+        MarkPlaced(hwnd, targetMon, desired)
     }
     if (desired != "none") {
         kind := "cell"
@@ -461,9 +559,9 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         ; fallbacks are left alone — re-asserting them is the "keeps bumping"
         ; behaviour the user sees on a full monitor.
         if (kind = "cell")
-            ScheduleReassert(hwnd, targetMon, 6, desired)
+            ScheduleReassert(hwnd, targetMon, 2, desired, 3)
         else if (kind = "split")
-            ScheduleReassert(hwnd, targetMon, 3, desired)
+            ScheduleReassert(hwnd, targetMon, 2, desired, 2)
         if (kind = "cell") {
             QueueDeferred(hwnd, "tidy", targetMon,,, 1400)
         }
@@ -536,6 +634,7 @@ Watchdog() {
     MaintainGroups()
     PollAgentCommands()
     RestoreWatch()
+    PrunePlaced()
     fg := WinExist("A")
     if (fg && fg != A_ScriptHwnd)
         gLastActive[fg] := A_TickCount
@@ -546,7 +645,11 @@ Watchdog() {
     if (gPending.Length = 0)
         return
     now := A_TickCount
+    ; Settle the queue BEFORE running anything: work queued while we are
+    ; running (the next re-assert of a chain, for example) has to land in
+    ; the fresh queue. Rebuilding the queue at the end used to drop it.
     remaining := []
+    due := []
     for item in gPending {
         if (now - item.at < item.delay) {
             remaining.Push(item)
@@ -558,19 +661,22 @@ Watchdog() {
             remaining.Push(item)
             continue
         }
+        due.Push(item)
+    }
+    gPending := remaining
+    for item in due {
         if (item.kind = "retry") {
             HandleWindow(item.hwnd, true, false, item.attempt)
         } else if (item.kind = "restore") {
             RePlaceRestored(item.hwnd, item.mon)
         } else if (item.kind = "tidy") {
-            TidyGrid(item.mon)
+            TidyGrid(item.mon, true)
         } else if (item.kind = "hotkeys") {
             RegisterHotkeys(item.attempt)
         } else if (item.kind = "activate") {
             ActivateForTaskbar(item.hwnd)
         } else {
-            Reassert(item.hwnd, item.mon, item.attempt, item.desired)
+            Reassert(item.hwnd, item.mon, item.attempt, item.desired, item.checks)
         }
     }
-    gPending := remaining
 }

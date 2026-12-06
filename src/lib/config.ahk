@@ -140,7 +140,9 @@ Log(text) {
     global gDebug, gLogPath
     if !gDebug
         return
-    try FileAppend(A_Now "  " text "`n", gLogPath)
+    ; UTF-8 on purpose: the default code page mangles the em dashes in the
+    ; messages into "?X" and makes the log hard to read.
+    try FileAppend(A_Now "  " text "`n", gLogPath, "UTF-8")
 }
 
 

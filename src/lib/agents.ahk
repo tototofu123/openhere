@@ -109,6 +109,8 @@ QuietAgentWindow(hwnd, mon) {
     DllCall("SetWindowPos", "ptr", hwnd, "ptr", 1,   ; HWND_BOTTOM
             "int", 0, "int", 0, "int", 0, "int", 0,
             "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+    ; Remember the placement: a later SHOW event must not move it again.
+    MarkPlaced(hwnd, mon, "")
     Log("agent window " hwnd " (" WinGetProcessName(hwnd) ") placed quietly on " Hex(mon))
 }
 

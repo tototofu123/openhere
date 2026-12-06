@@ -27,64 +27,13 @@ ActivateForTaskbar(hwnd) {
     if attached
         DllCall("AttachThreadInput", "uint", myTid, "uint", fgTid, "int", false, "int")
 
-    ; SetWindowPos does NOT move a taskbar button. Windows' own Win+Shift+arrow
-    ; monitor move does (it goes through the window manager). Round-trip the
-    ; window to a neighbour monitor and back, then restore the exact geometry —
-    ; the button ends up on the monitor the window is really on.
-    NativeTaskbarRoundTrip(hwnd)
+    ; The taskbar button follows on its own: a plain SetWindowPos across
+    ; monitors moves it to the other taskbar, background window included
+    ; (measured on this machine). This used to round-trip the window with
+    ; Win+Shift+Right / Win+Shift+Left, which made it visibly jump to the
+    ; other monitor and back — the loudest bounce of them all — and pushed
+    ; those key presses into whichever app had the focus.
     Log("refreshed taskbar button for " hwnd " on " Hex(MonitorFromHwnd(hwnd)))
-}
-
-
-; Move the active window to a neighbour monitor and back so Windows registers
-; its taskbar button on the current monitor. Geometry is restored afterwards.
-NativeTaskbarRoundTrip(hwnd) {
-    mon := MonitorFromHwnd(hwnd)
-    wa := MonitorWorkArea(mon)
-    dir := ""
-    Loop MonitorGetCount() {
-        MonitorGetWorkArea(A_Index, &l, &t, &r, &b)
-        if (l = wa.left && t = wa.top && r = wa.right && b = wa.bottom)
-            continue
-        if (r <= wa.left && dir = "") {
-            dir := "Left"
-            continue
-        }
-        if (l >= wa.right && (dir = "" || dir = "Left"))
-            dir := "Right"
-        if (b <= wa.top && dir = "")
-            dir := "Up"
-        if (t >= wa.bottom && dir = "")
-            dir := "Down"
-    }
-    if (dir = "")
-        return
-    back := (dir = "Left") ? "Right" : (dir = "Right") ? "Left"
-          : (dir = "Up") ? "Down" : "Up"
-
-    rc := VisibleRect(hwnd)
-    x := rc.left, y := rc.top, w := rc.right - rc.left, h := rc.bottom - rc.top
-    wasMax := (WinGetMinMax(hwnd) = 1)
-    WinActivate(hwnd)
-    Sleep 120
-    Send "#+{" dir "}"
-    Sleep 420
-    Send "#+{" back "}"
-    Sleep 420
-    ; snap may have resized/repositioned it — put it back exactly
-    if !DllCall("IsWindow", "ptr", hwnd)
-        return
-    if (MonitorFromHwnd(hwnd) != mon) {
-        ; the round-trip landed somewhere unexpected — undo with a plain move
-        SetWindowPosRect(hwnd, x, y, w, h, false)
-        return
-    }
-    if wasMax {
-        SetWindowPosRect(hwnd, x, y, w, h)
-        DllCall("ShowWindow", "ptr", hwnd, "int", SW_MAXIMIZE, "int")
-    } else {
-        SetWindowPosRect(hwnd, x, y, w, h, false)
-    }
 }
 
 
@@ -119,7 +68,9 @@ SnapActiveWindow(hkName := "") {
                 if (WinGetMinMax(hwnd) = 1)
                     WinRestoreGuarded(hwnd)
                 SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
-                ScheduleReassert(hwnd, mon, 6, {l: cell.l, t: cell.t, r: cell.r, b: cell.b})
+                TrackPlacement(hwnd, mon, cell)
+                MarkPlaced(hwnd, mon, cell)
+                ScheduleReassert(hwnd, mon, 1, cell, 2)
                 QueueDeferred(hwnd, "tidy", mon,,, 1400)
                 Log("snap-active " hwnd " into " grid " free cell")
                 return

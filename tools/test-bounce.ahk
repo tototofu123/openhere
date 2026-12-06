@@ -1,0 +1,105 @@
+#Requires AutoHotkey v2.0
+; Standalone checks for the anti-bounce behaviour: a window is placed
+; once, the re-assert holds are short and bounded, the deferred queue
+; survives work queued while it is being drained, and the automatic
+; tidy leaves the user's own windows alone.
+; Run with: AutoHotkey64.exe /ErrorStdOut tools\test-bounce.ahk
+#Include test-globals.ahk
+#Include ..\src\lib\win32.ahk
+#Include ..\src\lib\grid.ahk
+#Include ..\src\lib\placement.ahk
+
+; stubs for the parts that live in other modules
+Log(text) {
+}
+TrackPlacement(hwnd, mon, desired) {
+}
+WinRestoreGuarded(hwnd) {
+}
+IsPopupDialog(hwnd) => false
+IsAgentWindow(hwnd) => false
+QuietAgentWindow(hwnd, mon) {
+}
+LeastCrowdedMonitor() => 0
+MaintainGroups() {
+}
+PollAgentCommands() {
+}
+RestoreWatch() {
+}
+RePlaceRestored(hwnd, mon) {
+}
+ActivateForTaskbar(hwnd) {
+}
+
+out := ""
+Say(v) {
+    global out
+    out .= v "`n"
+}
+fail := 0
+Check(ok, label) {
+    global fail
+    if !ok
+        fail++
+    Say((ok ? "PASS " : "FAIL ") label)
+}
+
+; --- a window is placed exactly once -----------------------------
+; A real window handle so the pid lookup works: the script's own GUI
+; is not up, so use the desktop window of the explorer shell.
+probe := DllCall("GetDesktopWindow", "ptr")
+Check(probe != 0, "found a window to test with")
+Check(!AlreadyPlaced(probe), "a window we never placed is not 'already placed'")
+MarkPlaced(probe, 1, {l: 0, t: 0, r: 100, b: 100})
+Check(AlreadyPlaced(probe), "a placed window is recognised")
+Check(gPlaced[probe].mon = 1, "the placement remembers its monitor")
+Check(gPlaced[probe].desired.r = 100, "the placement remembers its slot")
+
+; a recycled handle pointing at a different app must not be trusted
+gPlaced[probe] := {pid: 999999, mon: 1, desired: ""}
+Check(!AlreadyPlaced(probe), "a recycled window handle is not trusted")
+Check(!gPlaced.Has(probe), "a recycled window handle is dropped")
+
+; --- the re-assert hold is short and bounded ---------------------
+gPending := []
+ScheduleReassert(4242, 7, 2, {l: 10, t: 20, r: 30, b: 40}, 3)
+Check(gPending.Length = 1, "a hold is queued")
+Check(gPending[1].delay = 1200, "the first check waits for the app's late restore")
+Check(gPending[1].checks = 3, "the hold keeps three checks")
+Check(gPending[1].attempt = 2, "the hold allows two corrections")
+
+; a newer hold replaces the older one: a split window has a new shape
+ScheduleReassert(4242, 7, 1, {l: 10, t: 20, r: 15, b: 40}, 2)
+Check(gPending.Length = 1, "a newer hold replaces the old one instead of stacking")
+Check(gPending[1].desired.r = 15, "the newer hold carries the new shape")
+Check(gPending[1].checks = 2, "the newer hold carries its own check count")
+
+; a second window gets its own hold
+ScheduleReassert(4343, 7, 1, {l: 0, t: 0, r: 10, b: 10}, 2)
+Check(gPending.Length = 2, "each window gets its own hold")
+
+; --- the deferred queue survives work queued while draining ------
+; The old watchdog rebuilt gPending AFTER it had run the due items, so
+; a hold queued by that work was thrown away and the chain died after
+; the first correction.
+gPending := []
+QueueDeferred(5555, "hotkeys", 0, 1, "", 0)
+RegisterHotkeys(attempt) {
+    global gPending
+    QueueDeferred(6666, "hotkeys", 0, 2, "", 0)
+}
+Watchdog()
+Check(gPending.Length = 1, "work queued while the queue drains survives")
+Check(gPending[1].hwnd = 6666, "the queued work is the new one")
+
+; --- the automatic tidy leaves the user's own windows alone ------
+gPlaced := Map()
+Check(!TidyMayMove(7777, true), "the automatic tidy skips windows we did not place")
+MarkPlaced(7777, 1, "")
+Check(TidyMayMove(7777, true), "the automatic tidy may move the windows we placed")
+Check(TidyMayMove(8888, false), "the manual tidy still moves every window")
+
+Say("failures=" fail)
+FileAppend(out, A_Temp "\oh-test-bounce.txt")
+ExitApp(fail ? 1 : 0)

@@ -182,25 +182,8 @@ FinishDrag() {
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
         hwnd := gDragHwnd
         cell := gDragCell
-        if (gDragSplitHwnd && IsObject(gDragSplitRect)
-            && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
-            keep := gDragSplitRect
-            FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
-            TrackPlacement(gDragSplitHwnd, gDragMon, keep)
-            TrackPlacement(hwnd, gDragMon, cell)
-            gSplitAt[gDragSplitHwnd] := A_TickCount
-            Log("drag: split " gDragSplitHwnd " with " hwnd
-                " -> " keep.l "," keep.t "->" keep.r "," keep.b
-                " / " cell.l "," cell.t "->" cell.r "," cell.b)
-        } else {
-            SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
-            TrackPlacement(hwnd, gDragMon, cell)
-            Log("drag: snapped " hwnd " into " cell.l "," cell.t " on " Hex(gDragMon))
-        }
-        ; Windows pins a taskbar button to the monitor where the drag started.
-        ; SetWindowPos does not move it, so refresh after a cross-monitor drop.
-        if (gDragStartMon && gDragStartMon != MonitorFromHwnd(hwnd))
-            QueueDeferred(hwnd, "activate",,,, 250)
+        ; Drop the holds from the old placement first: they still point at
+        ; the slot the window came from and would drag it back there.
         remaining := []
         for item in gPending {
             if (item.hwnd = gDragHwnd && (item.kind = "reassert" || item.kind = "tidy"))
@@ -208,6 +191,34 @@ FinishDrag() {
             remaining.Push(item)
         }
         gPending := remaining
+        if (gDragSplitHwnd && IsObject(gDragSplitRect)
+            && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
+            keep := gDragSplitRect
+            FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
+            TrackPlacement(gDragSplitHwnd, gDragMon, keep)
+            TrackPlacement(hwnd, gDragMon, cell)
+            MarkPlaced(gDragSplitHwnd, gDragMon, keep)
+            MarkPlaced(hwnd, gDragMon, cell)
+            ; The owner gave up half its slot and the dropped window has
+            ; just found its place. Hold both briefly, or an app that
+            ; restores its own size undoes the split right away.
+            ScheduleReassert(gDragSplitHwnd, gDragMon, 2, keep, 2)
+            ScheduleReassert(hwnd, gDragMon, 2, cell, 2)
+            gSplitAt[gDragSplitHwnd] := A_TickCount
+            Log("drag: split " gDragSplitHwnd " with " hwnd
+                " -> " keep.l "," keep.t "->" keep.r "," keep.b
+                " / " cell.l "," cell.t "->" cell.r "," cell.b)
+        } else {
+            SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
+            TrackPlacement(hwnd, gDragMon, cell)
+            MarkPlaced(hwnd, gDragMon, cell)
+            ScheduleReassert(hwnd, gDragMon, 1, cell, 2)
+            Log("drag: snapped " hwnd " into " cell.l "," cell.t " on " Hex(gDragMon))
+        }
+        ; Windows pins a taskbar button to the monitor where the drag started.
+        ; SetWindowPos does not move it, so refresh after a cross-monitor drop.
+        if (gDragStartMon && gDragStartMon != MonitorFromHwnd(hwnd))
+            QueueDeferred(hwnd, "activate",,,, 250)
     }
     CancelDrag()
 }

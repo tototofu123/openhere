@@ -119,6 +119,16 @@ Dragging a window highlights the cell it will land in. Dropping it on a free cel
 
 Some apps refuse to shrink below their own minimum size — a Chromium-based app that wants 800 px will not fit in a 720 px half of a 1440 px portrait monitor. When that happens, the constrained window keeps its size and its partner gives up the space, so the pair still fits inside the original slot instead of overlapping.
 
+### Keeping windows still (v1.0.2)
+
+Windows that bounce usually share one cause: OpenHere and the app both think they own the window's geometry. Three rules keep the two from fighting:
+
+- **A window is placed once.** Browsers fire a second `SHOW` when the first tab paints, when a popup closes and when the window comes back from the taskbar. That second event used to move the window into the next free cell, so it hopped across the screen. Now the second event is ignored and the window keeps its slot.
+- **The hold is short.** Apps that restore their own size get one or two corrections, checked at 1.2 s, 2.7 s and 4.7 s after the placement. The old code kept pulling for eight seconds, which is what "bouncing and readjusting" looked like. A window that the user moved to another monitor is never pulled back.
+- **The taskbar button follows on its own.** A cross-monitor `SetWindowPos` moves the button to the other taskbar, background windows included. OpenHere used to round-trip the window with `Win+Shift+Right` and `Win+Shift+Left` to force it; the window visibly jumped to the other screen and back, and those key presses landed in whatever app had the focus.
+
+The automatic tidy follows the same rule: it only touches windows OpenHere placed itself, and never the window you are working in. Windows you arranged by hand stay where you put them.
+
 ## Testing
 
 `tests/` contains a PowerShell harness that places the cursor on a chosen monitor (geometry-based, since `EnumDisplayMonitors` order is not stable), launches an app, and asserts which monitor the new window landed on:
@@ -160,9 +170,12 @@ AutoHotkey64.exe /ErrorStdOut /validate src\OpenHere.ahk
 AutoHotkey64.exe /ErrorStdOut /validate dist\OpenHere.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-grid.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-drag-split.ahk
+AutoHotkey64.exe /ErrorStdOut tools\test-bounce.ahk
 ```
 
-`tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, and the browser split rule. `tools/test-drag-split.ahk` checks which half a drop takes on portrait and landscape cells, and that empty or tiny cells are never split. Both write results to `%TEMP%` and exit non-zero on failure.
+`tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, and the browser split rule. `tools/test-drag-split.ahk` checks which half a drop takes on portrait and landscape cells, and that empty or tiny cells are never split. `tools/test-bounce.ahk` checks that a placed window is never placed again, that the hold is short and bounded, that a hold queued while the queue drains survives, and that the automatic tidy leaves your own windows alone. All write results to `%TEMP%` and exit non-zero on failure.
+
+AHK v2 refuses to load a script that calls a function defined nowhere, even inside a function body that never runs. A test harness that includes one module must therefore stub every function the other modules call, or it fails to load with an error dialog.
 
 ## Known limitations
 
@@ -176,6 +189,7 @@ AutoHotkey64.exe /ErrorStdOut tools\test-drag-split.ahk
 - **v0.4** — compiled single-exe distribution, GitHub Release download, icon.
 - **v1.0.0** — modular source, single-file release build, slot ladder, restore re-placement, taskbar button fixes. Done.
 - **v1.0.1** — drag-to-split, click-through drag highlight, minimum-size aware splits, popup-bounce cooldown. Done.
+- **v1.0.2** — one placement per window, short bounded holds, no taskbar round trip, tidy that leaves your windows alone. Done.
 - **later** — per-group persistence across restarts, drag-to-reorder tabs, per-monitor snap-style presets, experimental shell-surface following (Start/search).
 
 ## Origin

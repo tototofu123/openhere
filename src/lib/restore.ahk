@@ -103,5 +103,6 @@ RePlaceRestored(hwnd, mon) {
     SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
     Log("restored " hwnd " re-placed into " GridName(grid) " slot")
     TrackPlacement(hwnd, mon, cell)
-    ScheduleReassert(hwnd, mon, 5, cell)
+    MarkPlaced(hwnd, mon, cell)
+    ScheduleReassert(hwnd, mon, 1, cell, 2)
 }

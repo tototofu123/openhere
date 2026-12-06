@@ -314,6 +314,21 @@ FindSmallSpot(wa, obstacles) {
 }
 
 
+; May the tidy move this window at all?
+; onlyPlaced = true tidies just the windows OpenHere placed itself. The
+; automatic tidy uses it: a window the user arranged by hand is theirs,
+; and yanking it back is the "readjusting" the user complains about.
+; The window the user is working in is never touched.
+TidyMayMove(hwnd, onlyPlaced) {
+    global gPlaced
+    if (onlyPlaced && !gPlaced.Has(hwnd))
+        return false
+    if (hwnd = WinExist("A"))
+        return false
+    return true
+}
+
+
 ; ------------------------------------------------------------
 ; Snap-tidy: windows already living in the grid get flushed exactly to
 ; the slot edges. Apps drift after birth (session restore, self-centering);
@@ -325,8 +340,8 @@ FindSmallSpot(wa, obstacles) {
 ; monitor edge. Only near-members are touched: center inside the union,
 ; size within 30%, so unrelated floating windows are left alone.
 ; ------------------------------------------------------------
-TidyGrid(targetMon) {
-    global
+TidyGrid(targetMon, onlyPlaced := false) {
+    global gPlaced
     wa := MonitorWorkArea(targetMon)
     occ := CollectOccupied(targetMon, 0, wa)
     grid := DetectGrid(occ, wa)
@@ -334,6 +349,8 @@ TidyGrid(targetMon) {
         return
     cells := GridCells(grid, wa)
     for w in occ {
+        if !TidyMayMove(w.hwnd, onlyPlaced)
+            continue
         l := 0, t := 0, r := 0, b := 0, n := 0
         for cell in cells {
             ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)

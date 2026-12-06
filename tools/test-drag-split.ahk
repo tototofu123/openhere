@@ -13,6 +13,11 @@ TrackPlacement(hwnd, mon, spot) {
 }
 QueueDeferred(hwnd, kind, mon := 0, attempt := 0, arg := "", wait := 0) {
 }
+; the drag module now remembers the placement and holds it briefly
+MarkPlaced(hwnd, mon, desired) {
+}
+ScheduleReassert(hwnd, mon, attempt, desired, checks := 3) {
+}
 
 out := ""
 Say(v) {
