@@ -171,11 +171,14 @@ AutoHotkey64.exe /ErrorStdOut /validate dist\OpenHere.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-grid.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-drag-split.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-bounce.ahk
+AutoHotkey64.exe /ErrorStdOut tools\test-drag-live.ahk
 ```
 
-`tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, and the browser split rule. `tools/test-drag-split.ahk` checks which half a drop takes on portrait and landscape cells, and that empty or tiny cells are never split. `tools/test-bounce.ahk` checks that a placed window is never placed again, that the hold is short and bounded, that a hold queued while the queue drains survives, and that the automatic tidy leaves your own windows alone. All write results to `%TEMP%` and exit non-zero on failure.
+`tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, and the browser split rule. `tools/test-drag-split.ahk` checks which half a drop takes on portrait and landscape cells, and that empty or tiny cells are never split. `tools/test-bounce.ahk` checks that a placed window is never placed again, that the hold is short and bounded, that a hold queued while the queue drains survives, and that the automatic tidy leaves your own windows alone. `tools/test-drag-live.ahk` drives the split against two real top-level windows, one of which refuses to shrink below 800 px, and checks that it keeps its width while its partner gives up the space. All write results to `%TEMP%` and exit non-zero on failure.
 
 AHK v2 refuses to load a script that calls a function defined nowhere, even inside a function body that never runs. A test harness that includes one module must therefore stub every function the other modules call, or it fails to load with an error dialog.
+
+The AHK launcher is a GUI program, so a shell that waits for it needs `Start-Process -Wait`; `AutoHotkey64.exe script.ahk` on its own returns before the script has written its result file.
 
 ## Known limitations
 
