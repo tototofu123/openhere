@@ -18,6 +18,10 @@ MarkPlaced(hwnd, mon, desired) {
 }
 ScheduleReassert(hwnd, mon, attempt, desired, checks := 3) {
 }
+; dropping the holds of a window lives in the placement module
+DropHold(hwnd) {
+    return false
+}
 
 out := ""
 Say(v) {

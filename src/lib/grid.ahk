@@ -325,6 +325,14 @@ TidyMayMove(hwnd, onlyPlaced) {
         return false
     if (hwnd = WinExist("A"))
         return false
+    ; A maximized window is where the user put it. Flushing it back into a
+    ; cell is the "it keeps going back to half screen" complaint.
+    if (DllCall("IsWindow", "ptr", hwnd, "int") && WinGetMinMax(hwnd) = 1)
+        return false
+    ; The user is holding the mouse button: they are moving or resizing
+    ; something. Do not move windows under their hand.
+    if GetKeyState("LButton", "P")
+        return false
     return true
 }
 

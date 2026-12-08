@@ -55,6 +55,7 @@ gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)
 gPlaced := Map()        ; hwnd -> {pid, mon, desired} for windows we already placed
 gMaxState := Map()      ; hwnd -> {mm, full, mon, desired} for windows we placed
 gRestoreGuard := Map()  ; hwnd -> tick when OpenHere itself restored the window
+gUserShape := Map()     ; hwnd -> last shape seen while the mouse button was down
 
 ; ---- agent-launched windows (issue #1)
 gAgentQuiet := true

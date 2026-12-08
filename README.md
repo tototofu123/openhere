@@ -129,6 +129,16 @@ Windows that bounce usually share one cause: OpenHere and the app both think the
 
 The automatic tidy follows the same rule: it only touches windows OpenHere placed itself, and never the window you are working in. Windows you arranged by hand stay where you put them.
 
+### Expanding a window (v1.0.3)
+
+A tiled window that you expand used to jump back: the hold that guards against apps restoring their own size also un-maximized your window and dropped it into its cell, so maximizing took three attempts. The same hold undid a window you widened by dragging its edge.
+
+Now the hold never fights you:
+
+- **A maximized window stays maximized.** OpenHere does not un-maximize anything. Restore it and it goes back into its slot, as before.
+- **A window you are resizing is yours.** While the mouse button is held and the window's shape changes, that change came from you. The hold on that window is dropped and the size you gave it is remembered.
+- **A drag to the top of the screen keeps the maximize.** Dropping a window on the top edge used to snap it back into a cell; it now stays maximized, and the slot it had is kept for the later restore.
+
 ## Testing
 
 `tests/` contains a PowerShell harness that places the cursor on a chosen monitor (geometry-based, since `EnumDisplayMonitors` order is not stable), launches an app, and asserts which monitor the new window landed on:
@@ -193,6 +203,7 @@ The AHK launcher is a GUI program, so a shell that waits for it needs `Start-Pro
 - **v1.0.0** — modular source, single-file release build, slot ladder, restore re-placement, taskbar button fixes. Done.
 - **v1.0.1** — drag-to-split, click-through drag highlight, minimum-size aware splits, popup-bounce cooldown. Done.
 - **v1.0.2** — one placement per window, short bounded holds, no taskbar round trip, tidy that leaves your windows alone. Done.
+- **v1.0.3** — a maximized window stays maximized, a window you resize keeps your size, a drag to the top keeps the maximize. Done.
 - **later** — per-group persistence across restarts, drag-to-reorder tabs, per-monitor snap-style presets, experimental shell-surface following (Start/search).
 
 ## Origin

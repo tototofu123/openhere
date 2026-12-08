@@ -100,6 +100,39 @@ MarkPlaced(7777, 1, "")
 Check(TidyMayMove(7777, true), "the automatic tidy may move the windows we placed")
 Check(TidyMayMove(8888, false), "the manual tidy still moves every window")
 
+; --- a maximized window stays maximized --------------------------
+; The hold used to un-maximize the window and put it back into its
+; cell: the user expands a window to full screen and it jumps back to
+; half. A hold must never fight a maximize.
+slot := {l: 100, t: 100, r: 600, b: 700}
+Check(HoldBlockedReason(9999, slot, 1, false) = "maximized",
+    "a maximized window is never pulled back into its cell")
+Check(HoldBlockedReason(9999, slot, 0, false) = "",
+    "a normal window in a cell is still corrected")
+Check(HoldBlockedReason(9999, slot, 0, true) = "user is dragging",
+    "a window under the user's hand is left alone")
+Check(HoldBlockedReason(9999, "", 0, false) = "restored by the user",
+    "a window the user restored is not maximized again")
+Check(HoldBlockedReason(9999, "", 1, false) = "",
+    "a window left maximized on its monitor is still held")
+
+; --- the user's own resize drops the hold ------------------------
+; A window the user drags wider must keep that width. The hold is
+; dropped, and the restore path remembers the shape the user gave it.
+gPending := []
+ScheduleReassert(4242, 7, 2, {l: 10, t: 20, r: 30, b: 40}, 3)
+QueueDeferred(4343, "tidy", 7,,, 100)
+ScheduleReassert(4444, 7, 1, {l: 0, t: 0, r: 10, b: 10}, 2)
+Check(DropHold(4242), "a dropped hold is reported")
+Check(gPending.Length = 2, "only the holds of that window are dropped")
+Check(!DropHold(4242), "dropping a hold twice does nothing")
+gMaxState := Map()
+gMaxState[4242] := {mm: 0, full: false, mon: 7,
+                     desired: {l: 10, t: 20, r: 30, b: 40}}
+RememberShape(4242, {left: 10, top: 20, right: 900, bottom: 700})
+Check(gMaxState[4242].desired.r = 900, "the shape the user gave the window is remembered")
+Check(gMaxState[4242].desired.l = 10, "the remembered shape keeps its place")
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-bounce.txt")
 ExitApp(fail ? 1 : 0)

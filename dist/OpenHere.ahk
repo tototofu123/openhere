@@ -77,6 +77,7 @@ gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)
 gPlaced := Map()        ; hwnd -> {pid, mon, desired} for windows we already placed
 gMaxState := Map()      ; hwnd -> {mm, full, mon, desired} for windows we placed
 gRestoreGuard := Map()  ; hwnd -> tick when OpenHere itself restored the window
+gUserShape := Map()     ; hwnd -> last shape seen while the mouse button was down
 
 ; ---- agent-launched windows (issue #1)
 gAgentQuiet := true
@@ -746,6 +747,14 @@ TidyMayMove(hwnd, onlyPlaced) {
         return false
     if (hwnd = WinExist("A"))
         return false
+    ; A maximized window is where the user put it. Flushing it back into a
+    ; cell is the "it keeps going back to half screen" complaint.
+    if (DllCall("IsWindow", "ptr", hwnd, "int") && WinGetMinMax(hwnd) = 1)
+        return false
+    ; The user is holding the mouse button: they are moving or resizing
+    ; something. Do not move windows under their hand.
+    if GetKeyState("LButton", "P")
+        return false
     return true
 }
 
@@ -1164,12 +1173,95 @@ AlreadyPlaced(hwnd) {
 
 
 PrunePlaced() {
-    global gPlaced
+    global gPlaced, gUserShape
     if (gPlaced.Count = 0)
         return
     for hwnd in gPlaced.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gPlaced.Delete(hwnd)
+    if (gUserShape.Count = 0)
+        return
+    for hwnd in gUserShape.Clone()
+        if !DllCall("IsWindow", "ptr", hwnd)
+            gUserShape.Delete(hwnd)
+}
+
+
+; ------------------------------------------------------------
+; The user's own moves win.
+;
+; Windows sends no "a human did this" message, but the mouse button is
+; held while a window is dragged or resized. When the window under the
+; cursor changes shape while that button is down, the change came from
+; the user, not from the app. Drop the hold on that window: the size
+; the user gave it is the new normal, and the restore path has to
+; remember it, so a later maximize/restore comes back to that shape.
+; ------------------------------------------------------------
+WatchUserShape() {
+    global gUserShape, gDragActive
+    try WatchUserShapeNow()
+    catch Error as err {
+        Log("user-shape watch failed: " err.Message)
+    }
+}
+
+
+WatchUserShapeNow() {
+    global gUserShape, gDragActive
+    ; The title-bar drag has its own handling (drop on a cell, split the
+    ; owner). Stay out of its way.
+    if gDragActive
+        return
+    if !GetKeyState("LButton", "P")
+        return
+    ; The window under the cursor: the one being dragged or resized.
+    pt := CursorPoint()
+    packed := (pt.y << 32) | (pt.x & 0xFFFFFFFF)
+    h := DllCall("WindowFromPoint", "int64", packed, "ptr", 0, "uint", 0, "int")
+    if h {
+        root := DllCall("GetAncestor", "ptr", h, "uint", GA_ROOT, "ptr")
+        if root
+            CheckUserShape(root)
+    }
+    ; The window being resized also takes the foreground, even when the
+    ; cursor sits on its invisible border and WindowFromPoint misses it.
+    fg := DllCall("GetForegroundWindow", "ptr")
+    if (fg && fg != A_ScriptHwnd)
+        CheckUserShape(fg)
+}
+
+
+; One window's shape changed while the mouse button was held: the user
+; did that, not the app.
+CheckUserShape(hwnd) {
+    global gUserShape
+    if (hwnd = A_ScriptHwnd)
+        return
+    if (!gUserShape.Has(hwnd) && !AlreadyPlaced(hwnd))
+        return
+    ; WindowRect is always live; the DWM frame bounds can lag behind after
+    ; a display change, and a stale shape would hide the user's resize.
+    rc := WindowRect(hwnd)
+    last := gUserShape.Has(hwnd) ? gUserShape[hwnd] : rc
+    gUserShape[hwnd] := rc
+    if (rc.left = last.left && rc.top = last.top
+        && rc.right = last.right && rc.bottom = last.bottom)
+        return
+    ; The shape changed under the user's hand.
+    if (DropHold(hwnd))
+        Log("user resized " hwnd "; dropping its hold")
+    RememberShape(hwnd, VisibleRect(hwnd))
+}
+
+
+; A window the user shaped by hand keeps that shape: the restore path
+; brings it back here after a maximize.
+RememberShape(hwnd, rc) {
+    global gMaxState
+    if (!gMaxState.Has(hwnd))
+        return
+    st := gMaxState[hwnd]
+    st.desired := {l: rc.left, t: rc.top, r: rc.right, b: rc.bottom}
 }
 
 
@@ -1427,6 +1519,67 @@ QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 
 }
 
 
+; ------------------------------------------------------------
+; What may stop a hold from correcting a window.
+;
+; A hold that fires while the user is expanding a window undoes the
+; expansion: the window jumps back to its cell and the user has to do
+; it again, and again. Two rules keep OpenHere out of the way:
+;
+;   - a maximized window is never pulled back out of maximize. The user
+;     expanded it on purpose (or the app did); the restore path puts it
+;     back in the grid when it comes out of the maximized state.
+;   - a window the user is moving or resizing right now is left alone.
+;
+; "" means the hold may act.
+; mouseDown: -1 asks Windows whether the mouse button is held, 0/1 force it.
+; ------------------------------------------------------------
+HoldBlockedReason(hwnd, desired, mm := -99, mouseDown := -1) {
+    if (mm = -99) {
+        if !DllCall("IsWindow", "ptr", hwnd, "int")
+            return ""
+        mm := WinGetMinMax(hwnd)
+    }
+    if (desired != "") {
+        ; The window sits in a slot, but the user (or the app) maximized
+        ; it. Un-maximizing it here is the "it keeps going back to half
+        ; screen" complaint.
+        if (mm = 1)
+            return "maximized"
+    } else {
+        ; The window was left maximized on this monitor. A restore (by
+        ; the user or by the app) is a decision we must not overrule.
+        if (mm != 1)
+            return "restored by the user"
+    }
+    ; The mouse button is down: the user is dragging a window edge or
+    ; the title bar right now. Moving the window under their hand is
+    ; what makes a manual resize snap back.
+    if (mouseDown = -1)
+        mouseDown := GetKeyState("LButton", "P")
+    if (mouseDown)
+        return "user is dragging"
+    return ""
+}
+
+
+; Forget the holds on a window: the user took it over.
+DropHold(hwnd) {
+    global gPending
+    remaining := []
+    dropped := false
+    for item in gPending {
+        if (item.hwnd = hwnd && (item.kind = "reassert" || item.kind = "tidy")) {
+            dropped := true
+            continue
+        }
+        remaining.Push(item)
+    }
+    gPending := remaining
+    return dropped
+}
+
+
 Reassert(hwnd, targetMon, attempt, desired, checks := 1) {
     global
     if !DllCall("IsWindow", "ptr", hwnd)
@@ -1436,6 +1589,11 @@ Reassert(hwnd, targetMon, attempt, desired, checks := 1) {
     ; behaviour — leave it where the user put it.
     if (MonitorFromHwnd(hwnd) != targetMon) {
         Log("window " hwnd " moved to another monitor; not re-asserting")
+        return
+    }
+    blocked := HoldBlockedReason(hwnd, desired)
+    if blocked {
+        Log("hold on " hwnd " skipped (" blocked ")")
         return
     }
     if (desired = "") {
@@ -2017,20 +2175,24 @@ HideDragOverlay() {
 
 
 FinishDrag() {
-    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gPending, gDragSplitHwnd, gDragSplitRect, gSplitAt
+    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragSplitHwnd, gDragSplitRect, gSplitAt, gMaxState
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
         hwnd := gDragHwnd
         cell := gDragCell
         ; Drop the holds from the old placement first: they still point at
         ; the slot the window came from and would drag it back there.
-        remaining := []
-        for item in gPending {
-            if (item.hwnd = gDragHwnd && (item.kind = "reassert" || item.kind = "tidy"))
-                continue
-            remaining.Push(item)
-        }
-        gPending := remaining
-        if (gDragSplitHwnd && IsObject(gDragSplitRect)
+        DropHold(hwnd)
+        if (WinGetMinMax(hwnd) = 1) {
+            ; The user dragged the window to the top of the screen to
+            ; maximize it. Snapping it into a cell here is the "it keeps
+            ; going back to half screen" complaint. Leave it maximized and
+            ; keep the slot it had, so a later restore comes back to it.
+            st := gMaxState.Has(hwnd) ? gMaxState[hwnd] : ""
+            slot := (st && IsObject(st.desired)) ? st.desired : cell
+            TrackPlacement(hwnd, gDragMon, slot)
+            MarkPlaced(hwnd, gDragMon, slot)
+            Log("drag: " hwnd " was maximized by the drag; leaving it")
+        } else if (gDragSplitHwnd && IsObject(gDragSplitRect)
             && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
             keep := gDragSplitRect
             FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
@@ -2740,6 +2902,7 @@ CoordMode "Mouse", "Screen"   ; v2 defaults to Client-relative — placement nee
 Persistent()   ; v2: tray-only scripts exit when startup ends unless marked persistent
 SetTimer(Watchdog, 400)   ; drains the deferred re-check / re-assert queue + group upkeep
 SetTimer(DragWatch, 60)   ; track live drags, suspend placement, snap on drop
+SetTimer(WatchUserShape, 60)   ; a window the user is resizing is theirs, not ours
 WarmupSeen()   ; never treat the windows you already had as "new" on launch
 SetTimer(SweepNewWindows, 700)   ; hook fallback: catch windows the hook missed
 RegisterHotkeys()

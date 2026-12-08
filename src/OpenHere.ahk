@@ -77,6 +77,7 @@ gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)
 gPlaced := Map()        ; hwnd -> {pid, mon, desired} for windows we already placed
 gMaxState := Map()      ; hwnd -> {mm, full, mon, desired} for windows we placed
 gRestoreGuard := Map()  ; hwnd -> tick when OpenHere itself restored the window
+gUserShape := Map()     ; hwnd -> last shape seen while the mouse button was down
 
 ; ---- agent-launched windows (issue #1)
 gAgentQuiet := true
@@ -143,6 +144,7 @@ CoordMode "Mouse", "Screen"   ; v2 defaults to Client-relative — placement nee
 Persistent()   ; v2: tray-only scripts exit when startup ends unless marked persistent
 SetTimer(Watchdog, 400)   ; drains the deferred re-check / re-assert queue + group upkeep
 SetTimer(DragWatch, 60)   ; track live drags, suspend placement, snap on drop
+SetTimer(WatchUserShape, 60)   ; a window the user is resizing is theirs, not ours
 WarmupSeen()   ; never treat the windows you already had as "new" on launch
 SetTimer(SweepNewWindows, 700)   ; hook fallback: catch windows the hook missed
 RegisterHotkeys()

@@ -178,20 +178,24 @@ HideDragOverlay() {
 
 
 FinishDrag() {
-    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gPending, gDragSplitHwnd, gDragSplitRect, gSplitAt
+    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragSplitHwnd, gDragSplitRect, gSplitAt, gMaxState
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
         hwnd := gDragHwnd
         cell := gDragCell
         ; Drop the holds from the old placement first: they still point at
         ; the slot the window came from and would drag it back there.
-        remaining := []
-        for item in gPending {
-            if (item.hwnd = gDragHwnd && (item.kind = "reassert" || item.kind = "tidy"))
-                continue
-            remaining.Push(item)
-        }
-        gPending := remaining
-        if (gDragSplitHwnd && IsObject(gDragSplitRect)
+        DropHold(hwnd)
+        if (WinGetMinMax(hwnd) = 1) {
+            ; The user dragged the window to the top of the screen to
+            ; maximize it. Snapping it into a cell here is the "it keeps
+            ; going back to half screen" complaint. Leave it maximized and
+            ; keep the slot it had, so a later restore comes back to it.
+            st := gMaxState.Has(hwnd) ? gMaxState[hwnd] : ""
+            slot := (st && IsObject(st.desired)) ? st.desired : cell
+            TrackPlacement(hwnd, gDragMon, slot)
+            MarkPlaced(hwnd, gDragMon, slot)
+            Log("drag: " hwnd " was maximized by the drag; leaving it")
+        } else if (gDragSplitHwnd && IsObject(gDragSplitRect)
             && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
             keep := gDragSplitRect
             FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
