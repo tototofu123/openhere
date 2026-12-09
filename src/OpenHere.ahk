@@ -164,6 +164,7 @@ gHookHandle := DllCall("SetWinEventHook",
 if !gHookHandle
     Log("SetWinEventHook FAILED — falling back is required (this should not happen)")
 Log("OpenHere running; hook=" Hex(gHookHandle) " ini=" ConfigPath())
+Log("main screen=" Hex(PrimaryMonitor()) " (the one with the primary taskbar)")
 
 ; ============================================================
 ;  Grouping — press the group hotkey, click the windows you want

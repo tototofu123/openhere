@@ -117,6 +117,8 @@ DetectGrid(occ, wa) {
 GridCells(grid, wa) {
     ; landscape fills down each column first (TL, BL, TR, BR);
     ; portrait fills across each row first (TL, TR, BL, BR).
+    ; ci/ri are the column/row index of the cell — the free-space code
+    ; needs them to find out which cells touch each other.
     waW := wa.right - wa.left, waH := wa.bottom - wa.top
     landscape := (waW >= waH)
     cols := grid.cols, rows := grid.rows
@@ -125,7 +127,8 @@ GridCells(grid, wa) {
     addCell(c, r) => cells.Push({l: wa.left + Round(cols[c] * waW),
                                  t: wa.top  + Round(rows[r] * waH),
                                  r: wa.left + Round(cols[c + 1] * waW),
-                                 b: wa.top  + Round(rows[r + 1] * waH)})
+                                 b: wa.top  + Round(rows[r + 1] * waH),
+                                 ci: c, ri: r})
     if (landscape) {
         Loop nCol {
             c := A_Index
@@ -145,6 +148,89 @@ GridCells(grid, wa) {
 
 GridName(grid) {
     return IsObject(grid) ? (grid.cols.Length - 1) "x" (grid.rows.Length - 1) : "none"
+}
+
+
+; ------------------------------------------------------------
+; Free space is a region, not a cell.
+;
+; The ladder fills a monitor one cell at a time, but what is left
+; over is not a cell: it is the empty part of the monitor. When the
+; bottom row of a 2x3 grid is empty, that row is one 1/3 slot, not
+; two 1/6 cells — and a window that lands there should fill the
+; whole row instead of one half of it.
+;
+; Touching free cells are merged into one region. The first rung of
+; the ladder is left alone: it is the base layout (halves on a
+; landscape screen, thirds on a portrait one) and its cells are
+; filled one at a time.
+; ------------------------------------------------------------
+GridAllowsMerge(grid, wa) {
+    if !IsObject(grid)
+        return false
+    first := LadderRungs(wa)[1]
+    ; the rungs all have a different shape, so the sizes are enough
+    return !(grid.cols.Length = first.cols.Length
+             && grid.rows.Length = first.rows.Length)
+}
+
+
+; The empty parts of the grid, in fill order. Each region is a
+; rectangle: {l, t, r, b, cells}.
+FreeRegions(cells, occ, allowMerge := true) {
+    byKey := Map()
+    free := Map()
+    for cell in cells {
+        key := cell.ci "," cell.ri
+        byKey[key] := cell
+        if !CellOccupied(cell, occ)
+            free[key] := true
+    }
+    regions := []
+    taken := Map()
+    for cell in cells {
+        key := cell.ci "," cell.ri
+        if !free.Has(key) || taken.Has(key)
+            continue
+        c0 := cell.ci, c1 := cell.ci, r0 := cell.ri, r1 := cell.ri
+        if allowMerge {
+            ; grow the rectangle as long as every cell it would add is free
+            changed := true
+            while changed {
+                changed := false
+                while free.Has((c1 + 1) "," r0) && free.Has((c1 + 1) "," r1) {
+                    c1 += 1
+                    changed := true
+                }
+                while free.Has((c0 - 1) "," r0) && free.Has((c0 - 1) "," r1) {
+                    c0 -= 1
+                    changed := true
+                }
+                while free.Has(c0 "," (r1 + 1)) && free.Has(c1 "," (r1 + 1)) {
+                    r1 += 1
+                    changed := true
+                }
+                while free.Has(c0 "," (r0 - 1)) && free.Has(c1 "," (r0 - 1)) {
+                    r0 -= 1
+                    changed := true
+                }
+            }
+        }
+        ci := c0
+        while ci <= c1 {
+            ri := r0
+            while ri <= r1 {
+                taken[ci "," ri] := true
+                ri += 1
+            }
+            ci += 1
+        }
+        tl := byKey[c0 "," r0]
+        br := byKey[c1 "," r1]
+        regions.Push({l: tl.l, t: tl.t, r: br.r, b: br.b,
+                      cells: (c1 - c0 + 1) * (r1 - r0 + 1)})
+    }
+    return regions
 }
 
 
@@ -324,6 +410,12 @@ TidyMayMove(hwnd, onlyPlaced) {
     if (onlyPlaced && !gPlaced.Has(hwnd))
         return false
     if (hwnd = WinExist("A"))
+        return false
+    ; An app that arranges its own window (Task Manager) must not be
+    ; flushed back into a slot: it would resize itself again and the
+    ; two would fight over the size.
+    if (DllCall("IsWindow", "ptr", hwnd, "int")
+        && IsSelfManagingProc(WinGetProcessName(hwnd)))
         return false
     ; A maximized window is where the user put it. Flushing it back into a
     ; cell is the "it keeps going back to half screen" complaint.

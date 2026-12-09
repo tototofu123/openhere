@@ -105,6 +105,16 @@ run_at_startup=1       ; register a per-user Run key so OpenHere starts with Win
 ;   monitor:N    = pin this app to monitor N (1-based, Windows display settings order)
 ; vlc.exe=never
 ; obs64.exe=monitor:2
+
+[selfmanaging]
+; apps that arrange their own window (Task Manager, Performance Monitor)
+; are placed once and then left alone
+processes=taskmgr.exe,perfmon.exe,resmon.exe,procmon.exe,procexp.exe
+
+[spawns]
+; apps that open a new window from the running instance (Windows Terminal
+; does): the new window stays with the app instead of following the cursor
+processes=windowsterminal.exe,wt.exe
 ```
 
 The override model is layered on purpose: **on** = OpenHere intercepts new windows before Windows' default placement matters; **paused** = literally no code runs; **per-app rules** = Windows' own per-app memory wins for that app. No Windows setting is ever modified — there is nothing to undo.
@@ -138,6 +148,25 @@ Now the hold never fights you:
 - **A maximized window stays maximized.** OpenHere does not un-maximize anything. Restore it and it goes back into its slot, as before.
 - **A window you are resizing is yours.** While the mouse button is held and the window's shape changes, that change came from you. The hold on that window is dropped and the size you gave it is remembered.
 - **A drag to the top of the screen keeps the maximize.** Dropping a window on the top edge used to snap it back into a cell; it now stays maximized, and the slot it had is kept for the later restore.
+
+### Filling what is left over (v1.0.4)
+
+The slot ladder fills a screen one cell at a time, but the space that is left over is not a cell — it is the empty part of the screen. With three windows arranged as two side by side on top and one in the middle, the bottom row is one 1/3 slot, and the fourth window used to get 1/6 of it because the leftover was handed out cell by cell.
+
+Now the empty part is one region:
+
+- **A new window fills the whole empty region.** An empty bottom row is one 1/3 slot, an empty column is one full-height strip. Touching free cells are merged into a single region.
+- **The first rung still fills one cell at a time.** An empty landscape screen still gives the first window the left half and an empty portrait screen the top third — that is the base layout, not leftover space.
+- **Dropping a window into an empty part fills that part.** The blue highlight shows the whole empty region, and the window lands on all of it instead of one cell of it. Dropping on a window that is already there still splits that window in half, so two stacked full-width windows can become side by side.
+
+### Apps that arrange themselves (v1.0.4)
+
+Two kinds of app fight a window manager, and OpenHere now leaves both alone:
+
+- **Apps that resize themselves** (Task Manager, Performance Monitor) are placed once and then not held and not tidied. OpenHere and the app no longer take turns pulling the window back.
+- **Windows an app opened from its running instance** (Windows Terminal opens a second window that way) stay with the app: the new window goes to the screen where the app's other window is, instead of following the cursor onto another screen and scattering the app's windows. The main screen is found at runtime — the one carrying the primary taskbar — so this works on any machine.
+
+Both lists live in `openhere.ini` (`[selfmanaging]` and `[spawns]`), so they can be changed without touching the script.
 
 ## Testing
 
@@ -182,9 +211,10 @@ AutoHotkey64.exe /ErrorStdOut tools\test-grid.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-drag-split.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-bounce.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-drag-live.ahk
+AutoHotkey64.exe /ErrorStdOut tools\test-region-live.ahk
 ```
 
-`tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, and the browser split rule. `tools/test-drag-split.ahk` checks which half a drop takes on portrait and landscape cells, and that empty or tiny cells are never split. `tools/test-bounce.ahk` checks that a placed window is never placed again, that the hold is short and bounded, that a hold queued while the queue drains survives, and that the automatic tidy leaves your own windows alone. `tools/test-drag-live.ahk` drives the split against two real top-level windows, one of which refuses to shrink below 800 px, and checks that it keeps its width while its partner gives up the space. All write results to `%TEMP%` and exit non-zero on failure.
+`tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, the browser split rule, and the free-space regions. `tools/test-drag-split.ahk` checks which half a drop takes on portrait and landscape cells, and that empty or tiny cells are never split. `tools/test-bounce.ahk` checks that a placed window is never placed again, that the hold is short and bounded, that a hold queued while the queue drains survives, that the automatic tidy leaves your own windows alone, and that an app that arranges itself is left alone. `tools/test-drag-live.ahk` drives the split against two real top-level windows, one of which refuses to shrink below 800 px, and checks that it keeps its width while its partner gives up the space. `tools/test-region-live.ahk` drives the placement against real windows: the newcomer takes the whole free region, and a window the running instance spawned stays on the screen of the app's other window. All write results to `%TEMP%` and exit non-zero on failure.
 
 AHK v2 refuses to load a script that calls a function defined nowhere, even inside a function body that never runs. A test harness that includes one module must therefore stub every function the other modules call, or it fails to load with an error dialog.
 
@@ -204,6 +234,7 @@ The AHK launcher is a GUI program, so a shell that waits for it needs `Start-Pro
 - **v1.0.1** — drag-to-split, click-through drag highlight, minimum-size aware splits, popup-bounce cooldown. Done.
 - **v1.0.2** — one placement per window, short bounded holds, no taskbar round trip, tidy that leaves your windows alone. Done.
 - **v1.0.3** — a maximized window stays maximized, a window you resize keeps your size, a drag to the top keeps the maximize. Done.
+- **v1.0.4** — leftover space is filled as a region, apps that arrange themselves are left alone, spawned windows stay with their app. Done.
 - **later** — per-group persistence across restarts, drag-to-reorder tabs, per-monitor snap-style presets, experimental shell-surface following (Start/search).
 
 ## Origin

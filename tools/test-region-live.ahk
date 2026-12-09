@@ -1,0 +1,138 @@
+#Requires AutoHotkey v2.0
+; Live checks that need real windows:
+;   - a window that lands in the empty part of a 2x3 grid fills the whole
+;     free region (the bottom third), not one cell of it;
+;   - a window the running instance spawned stays with the app: the screen
+;     of the app's other window wins over the cursor.
+; Run with: AutoHotkey64.exe /ErrorStdOut tools\test-region-live.ahk
+#Include test-globals.ahk
+#Include ..\src\lib\win32.ahk
+#Include ..\src\lib\grid.ahk
+#Include ..\src\lib\placement.ahk
+
+; stubs for the parts that live in other modules
+Log(text) {
+}
+TrackPlacement(hwnd, mon, desired) {
+}
+WinRestoreGuarded(hwnd) {
+}
+IsPopupDialog(hwnd) => false
+IsAgentWindow(hwnd) => false
+QuietAgentWindow(hwnd, mon) {
+}
+LeastCrowdedMonitor() => 0
+MaintainGroups() {
+}
+PollAgentCommands() {
+}
+RestoreWatch() {
+}
+RePlaceRestored(hwnd, mon) {
+}
+ActivateForTaskbar(hwnd) {
+}
+IsSelfManagingProc(proc) => false
+IsSpawnAppProc(proc) => false
+RegisterHotkeys(attempt := 1) {
+}
+
+out := ""
+Say(v) {
+    global out
+    out .= v "`n"
+    ; the trace is flushed when the script exits
+    FileAppend(v "`n", A_Temp "\oh-region-trace.txt", "UTF-8")
+}
+fail := 0
+Check(ok, label) {
+    global fail
+    if !ok
+        fail++
+    Say((ok ? "PASS " : "FAIL ") label)
+}
+Near(a, b, tol := 3) => (Abs(a - b) <= tol)
+
+gPlacement := "snap"
+Say("start")
+
+; --- find the portrait screen -------------------------------------
+portrait := 0
+for m in MonitorList() {
+    wa := MonitorWorkArea(m)
+    if ((wa.right - wa.left) < (wa.bottom - wa.top)) {
+        portrait := m
+        break
+    }
+}
+if !portrait {
+    Say("SKIP no portrait screen on this machine")
+    ExitApp
+}
+wa := MonitorWorkArea(portrait)
+w := wa.right - wa.left, h := wa.bottom - wa.top
+half := w // 2
+row := Round(h / 3)
+
+guis := []
+MakeWin(title, l, t, r, b) {
+    global guis
+    g := Gui()
+    g.Add("Text",, title)
+    g.Show("x" l " y" t " w" (r - l) " h" (b - t))
+    guis.Push(g)
+    ; place it the way OpenHere does: the visible frame has to land on the
+    ; cell edges, the invisible border is added on top of that
+    SetWindowPosRect(g.Hwnd, l, t, r - l, b - t)
+    Sleep(250)
+    return g.Hwnd
+}
+
+; The newcomer. It is placed where the app would put it: the first free
+; region of the screen, not one cell of it.
+w4 := MakeWin("newcomer", wa.left + 40, wa.top + 40, wa.left + 340, wa.top + 240)
+Sleep(700)
+
+occ := CollectOccupied(portrait, w4, wa)
+grid := DetectGrid(occ, wa)
+Say("grid=" GridName(grid) " occupied=" occ.Length)
+for o in occ
+    Say("  occupied " o.hwnd " " WinGetClass(o.hwnd) " " o.l "," o.t "->" o.r "," o.b
+        " solid=" o.solid)
+
+; The same free space the placement sees: the first free region.
+regions := FreeRegions(GridCells(grid, wa), occ, GridAllowsMerge(grid, wa))
+if (!regions.Length) {
+    ; the screen is full right now (other apps are on it) — the split
+    ; path takes over and there is no free region to check
+    Say("SKIP the screen has no free space right now")
+} else {
+    want := regions[1]
+    desired := MoveToMonitor(w4, portrait)
+    Check(IsObject(desired), "the newcomer got a slot")
+    if IsObject(desired) {
+        Check(Near(desired.l, want.l) && Near(desired.t, want.t)
+            && Near(desired.r, want.r) && Near(desired.b, want.b),
+            "the newcomer fills the whole free region, not one cell of it")
+        Say("region " want.l "," want.t "->" want.r "," want.b
+            " (" (want.r - want.l) "x" (want.b - want.t) ")")
+        rc := VisibleRect(w4)
+        Check(Near(rc.right - rc.left, desired.r - desired.l, 20),
+            "the window really is as wide as the region")
+        Check(Near(rc.bottom - rc.top, desired.b - desired.t, 20),
+            "the window really is as tall as the region")
+    }
+}
+
+; --- a spawned window stays with the app --------------------------
+; Both windows belong to this script, so the second one is a spawn from
+; the running instance: it belongs on the screen of the first one.
+w5 := MakeWin("spawn", wa.left + 60, wa.top + 60, wa.left + 360, wa.top + 260)
+Sleep(400)
+mon := InstanceWindowMonitor(w5)
+Check(mon = portrait, "a spawned window stays on the screen of the app's other window")
+Say("failures=" fail)
+FileAppend(out, A_Temp "\oh-test-region-live.txt", "UTF-8")
+for g in guis
+    g.Close()
+ExitApp

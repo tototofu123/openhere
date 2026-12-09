@@ -14,6 +14,8 @@ gLastActive := Map()
 gSplitAt := Map()
 
 IsBrowserProc(proc) => (proc = "msedge.exe" || proc = "chrome.exe")
+IsSelfManagingProc(proc) => false
+IsSpawnAppProc(proc) => false
 
 out := ""
 Say(v) {
@@ -62,6 +64,58 @@ occL := [
     {l: 1280, t: 0, r: 2560, b: 1528, solid: true}
 ]
 Check(GridName(DetectGrid(occL, waL)) = "2x1", "two full-height halves detect 2x1")
+
+; --- free space is a region, not a cell
+; The first rung is the base layout: its cells are filled one at a time
+; (the first window takes the left half / the top third).
+g := DefaultGrid(waL)
+regions := FreeRegions(GridCells(g, waL), [], GridAllowsMerge(g, waL))
+Check(regions.Length = 2, "an empty landscape screen still offers two halves")
+Check(regions[1].r = 1280, "the first landscape slot is the left half")
+
+g := DefaultGrid(waP)
+regions := FreeRegions(GridCells(g, waP), [], GridAllowsMerge(g, waP))
+Check(regions.Length = 3, "an empty portrait screen still offers three thirds")
+Check(regions[1].b = 992, "the first portrait slot is the top third")
+
+; Two windows side by side on top and one in the middle: the empty
+; bottom row is one 1/3 slot, not two 1/6 cells.
+occP := [
+    {l: 2560, t: 155, r: 3280, b: 992, solid: true},
+    {l: 3280, t: 155, r: 4000, b: 992, solid: true},
+    {l: 2560, t: 992, r: 4000, b: 1830, solid: true}
+]
+g := DetectGrid(occP, waP)
+Check(GridName(g) = "2x3", "1+1 on top and one in the middle detects 2x3")
+Check(GridAllowsMerge(g, waP), "a finer rung may merge its free space")
+regions := FreeRegions(GridCells(g, waP), occP, GridAllowsMerge(g, waP))
+Check(regions.Length = 1, "the empty bottom row is one free region")
+Check(regions[1].l = 2560 && regions[1].r = 4000, "the free region spans the full width")
+Check(regions[1].t = 1830 && regions[1].b = 2667, "the free region is the bottom third")
+
+; A free column is one region too.
+occP2 := [
+    {l: 2560, t: 155, r: 3280, b: 992, solid: true},
+    {l: 2560, t: 992, r: 3280, b: 1830, solid: true},
+    {l: 2560, t: 1830, r: 3280, b: 2667, solid: true}
+]
+g := DetectGrid(occP2, waP)
+regions := FreeRegions(GridCells(g, waP), occP2, GridAllowsMerge(g, waP))
+Check(regions.Length = 1, "the empty column is one free region")
+Check(regions[1].l = 3280 && regions[1].r = 4000, "the free region is the right column")
+Check(regions[1].t = 155 && regions[1].b = 2667, "the free region is the full height")
+
+; Split free space: an occupied cell in the middle keeps the regions apart.
+occP3 := [
+    {l: 2560, t: 155, r: 3280, b: 992, solid: true},
+    {l: 3280, t: 155, r: 4000, b: 992, solid: true},
+    {l: 2560, t: 992, r: 4000, b: 1830, solid: true},
+    {l: 3280, t: 1830, r: 4000, b: 2667, solid: true}
+]
+g := DetectGrid(occP3, waP)
+regions := FreeRegions(GridCells(g, waP), occP3, GridAllowsMerge(g, waP))
+Check(regions.Length = 1, "one empty cell left is one region")
+Check(regions[1].l = 2560 && regions[1].r = 3280, "the free region is the empty bottom-left cell")
 
 ; --- split target follows the left slot, but never overrides the browser rule
 leftB := {l: 0, t: 0, r: 1280, b: 1528, proc: "msedge.exe", isBrowser: true, hwnd: 111111, lastActive: 100}

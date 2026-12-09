@@ -46,6 +46,19 @@ MonitorList() {
 }
 
 
+; The main screen: the one that carries the primary taskbar. It is
+; found at runtime, so the app behaves the same on any machine — the
+; primary screen is not "the horizontal one" or "monitor 1", it is
+; whatever Windows says it is.
+PrimaryMonitor() {
+    taskbar := DllCall("FindWindow", "str", "Shell_TrayWnd", "str", "", "ptr")
+    if taskbar
+        return MonitorFromHwnd(taskbar)
+    mons := MonitorList()
+    return mons.Length ? mons[1] : 0
+}
+
+
 WindowRect(hwnd) {
     rc := Buffer(16, 0)
     DllCall("GetWindowRect", "ptr", hwnd, "ptr", rc, "int")

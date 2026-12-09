@@ -47,6 +47,19 @@ WriteDefaultConfig(path) {
     "; ancestor process names that identify an agent's child processes",
     "procs=opencode.exe,perihel.exe,codex.exe,claude.exe,node.exe,python.exe,python3.exe,aider.exe",
     "",
+    "[selfmanaging]",
+    "; apps that arrange their own window (Task Manager, Performance",
+    "; Monitor) are placed once but never held or tidied: OpenHere and",
+    "; the app would keep correcting each other",
+    "processes=taskmgr.exe,perfmon.exe,resmon.exe,procmon.exe,procexp.exe",
+    "",
+    "[spawns]",
+    "; apps that open a new window from the running instance (Windows",
+    "; Terminal does). Their new window stays with the app instead of",
+    "; following the cursor, so the app's windows do not scatter over",
+    "; the screens",
+    "processes=windowsterminal.exe,wt.exe",
+    "",
     "[media]",
     "; extra process names treated as media players (comma-separated):",
     "; a monitor where one covers 70%+ is protected from new windows",
@@ -109,6 +122,30 @@ LoadConfig() {
                         "node.exe", "python.exe", "python3.exe", "aider.exe"]
     gAgentCmdFile := A_ScriptDir "\openhere.agent.cmd"
 
+    ; Apps that resize themselves: placed once, then left alone.
+    gSelfManageProcs := Map()
+    for mp in StrSplit(IniRead(path, "selfmanaging", "processes", ""), ",", " \t") {
+        mp := StrLower(Trim(mp))
+        if (mp != "")
+            gSelfManageProcs[mp] := true
+    }
+    if (gSelfManageProcs.Count = 0) {
+        for mp in ["taskmgr.exe", "perfmon.exe", "resmon.exe", "procmon.exe", "procexp.exe"]
+            gSelfManageProcs[mp] := true
+    }
+
+    ; Apps that open a new window from the running instance.
+    gSpawnProcs := Map()
+    for mp in StrSplit(IniRead(path, "spawns", "processes", ""), ",", " \t") {
+        mp := StrLower(Trim(mp))
+        if (mp != "")
+            gSpawnProcs[mp] := true
+    }
+    if (gSpawnProcs.Count = 0) {
+        for mp in ["windowsterminal.exe", "wt.exe"]
+            gSpawnProcs[mp] := true
+    }
+
     gRules := Map()
     ; parse [rules] from the file directly: IniRead cannot return a
     ; whole section in v2, and per-app rules are the escape hatch
@@ -143,6 +180,27 @@ Log(text) {
     ; UTF-8 on purpose: the default code page mangles the em dashes in the
     ; messages into "?X" and makes the log hard to read.
     try FileAppend(A_Now "  " text "`n", gLogPath, "UTF-8")
+}
+
+
+; ------------------------------------------------------------
+; App lists
+; ------------------------------------------------------------
+; Apps that arrange their own window (Task Manager, Performance
+; Monitor). They are placed once and then left alone: holding or
+; tidying them means OpenHere and the app keep correcting each other,
+; which is the "it keeps on tidying" the user reports.
+IsSelfManagingProc(proc) {
+    global gSelfManageProcs
+    return gSelfManageProcs.Has(StrLower(proc))
+}
+
+
+; Apps that open a new window from the running instance (Windows
+; Terminal does). Their new window stays with the app.
+IsSpawnAppProc(proc) {
+    global gSpawnProcs
+    return gSpawnProcs.Has(StrLower(proc))
 }
 
 

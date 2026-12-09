@@ -63,18 +63,17 @@ SnapActiveWindow(hkName := "") {
     occ := CollectOccupied(mon, hwnd, wa)
     grid := DetectGrid(occ, wa)
     if (grid != "") {
-        for cell in GridCells(grid, wa) {
-            if !CellOccupied(cell, occ) {
-                if (WinGetMinMax(hwnd) = 1)
-                    WinRestoreGuarded(hwnd)
-                SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
-                TrackPlacement(hwnd, mon, cell)
-                MarkPlaced(hwnd, mon, cell)
-                ScheduleReassert(hwnd, mon, 1, cell, 2)
-                QueueDeferred(hwnd, "tidy", mon,,, 1400)
-                Log("snap-active " hwnd " into " grid " free cell")
-                return
-            }
+        regions := FreeRegions(GridCells(grid, wa), occ, GridAllowsMerge(grid, wa))
+        for region in regions {
+            if (WinGetMinMax(hwnd) = 1)
+                WinRestoreGuarded(hwnd)
+            SetWindowPosRect(hwnd, region.l, region.t, region.r - region.l, region.b - region.t)
+            TrackPlacement(hwnd, mon, region)
+            MarkPlaced(hwnd, mon, region)
+            ScheduleReassert(hwnd, mon, 1, region, 2)
+            QueueDeferred(hwnd, "tidy", mon,,, 1400)
+            Log("snap-active " hwnd " into " GridName(grid) " free region")
+            return
         }
     }
     Log("snap-active: no free cell for " hwnd)

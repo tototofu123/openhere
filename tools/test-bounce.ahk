@@ -31,6 +31,12 @@ RePlaceRestored(hwnd, mon) {
 }
 ActivateForTaskbar(hwnd) {
 }
+gSelfManage := Map()
+IsSelfManagingProc(proc) {
+    global gSelfManage
+    return gSelfManage.Has(StrLower(proc))
+}
+IsSpawnAppProc(proc) => false
 
 out := ""
 Say(v) {
@@ -99,6 +105,36 @@ Check(!TidyMayMove(7777, true), "the automatic tidy skips windows we did not pla
 MarkPlaced(7777, 1, "")
 Check(TidyMayMove(7777, true), "the automatic tidy may move the windows we placed")
 Check(TidyMayMove(8888, false), "the manual tidy still moves every window")
+
+; --- an app that arranges itself is left alone -------------------
+; Task Manager resizes its own window. Holding or tidying it means
+; OpenHere and the app keep correcting each other — the "it keeps on
+; tidying" complaint.
+real := 0, realName := ""
+active := WinExist("A")
+for h in WinGetList() {
+    if (h = active)
+        continue
+    if !DllCall("IsWindowVisible", "ptr", h, "int")
+        continue
+    if (WinGetMinMax(h) = 1)
+        continue
+    try name := WinGetProcessName(h)
+    catch
+        continue
+    real := h
+    realName := name
+    break
+}
+Check(real != 0, "found a window to check")
+if real {
+    gSelfManage := Map()
+    gSelfManage[StrLower(realName)] := true
+    Check(!TidyMayMove(real, false), "the automatic tidy skips an app that arranges itself")
+    gSelfManage := Map()
+    if !GetKeyState("LButton", "P")
+        Check(TidyMayMove(real, false), "other apps are still tidied")
+}
 
 ; --- a maximized window stays maximized --------------------------
 ; The hold used to un-maximize the window and put it back into its

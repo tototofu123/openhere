@@ -22,6 +22,8 @@ ScheduleReassert(hwnd, mon, attempt, desired, checks := 3) {
 DropHold(hwnd) {
     return false
 }
+IsSelfManagingProc(proc) => false
+IsSpawnAppProc(proc) => false
 
 out := ""
 Say(v) {

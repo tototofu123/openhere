@@ -72,6 +72,9 @@ RePlaceRestored(hwnd, mon) {
         return
     if (WinGetMinMax(hwnd) != 0)
         return
+    ; An app that arranges itself stays where the app put it.
+    if IsSelfManagingProc(WinGetProcessName(hwnd))
+        return
     wa := MonitorWorkArea(mon)
     if MonitorProtected(mon, hwnd)
         return
@@ -80,10 +83,16 @@ RePlaceRestored(hwnd, mon) {
     if (grid = "")
         return
     cells := GridCells(grid, wa)
+    regions := FreeRegions(cells, occ, GridAllowsMerge(grid, wa))
     rc := VisibleRect(hwnd)
     for cell in cells {
         if (Abs(rc.left - cell.l) <= 8 && Abs(rc.top - cell.t) <= 8
             && Abs(rc.right - cell.r) <= 8 && Abs(rc.bottom - cell.b) <= 8)
+            return  ; already back in its slot
+    }
+    for region in regions {
+        if (Abs(rc.left - region.l) <= 8 && Abs(rc.top - region.t) <= 8
+            && Abs(rc.right - region.r) <= 8 && Abs(rc.bottom - region.b) <= 8)
             return  ; already back in its slot
     }
     cell := ""
@@ -91,11 +100,9 @@ RePlaceRestored(hwnd, mon) {
     if (st && IsObject(st.desired) && !CellOccupied(st.desired, occ))
         cell := st.desired
     if (!cell) {
-        for c in cells {
-            if !CellOccupied(c, occ) {
-                cell := c
-                break
-            }
+        for region in regions {
+            cell := region
+            break
         }
     }
     if (!cell)

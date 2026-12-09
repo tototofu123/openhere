@@ -171,6 +171,19 @@ WriteDefaultConfig(path) {
     "; ancestor process names that identify an agent's child processes",
     "procs=opencode.exe,perihel.exe,codex.exe,claude.exe,node.exe,python.exe,python3.exe,aider.exe",
     "",
+    "[selfmanaging]",
+    "; apps that arrange their own window (Task Manager, Performance",
+    "; Monitor) are placed once but never held or tidied: OpenHere and",
+    "; the app would keep correcting each other",
+    "processes=taskmgr.exe,perfmon.exe,resmon.exe,procmon.exe,procexp.exe",
+    "",
+    "[spawns]",
+    "; apps that open a new window from the running instance (Windows",
+    "; Terminal does). Their new window stays with the app instead of",
+    "; following the cursor, so the app's windows do not scatter over",
+    "; the screens",
+    "processes=windowsterminal.exe,wt.exe",
+    "",
     "[media]",
     "; extra process names treated as media players (comma-separated):",
     "; a monitor where one covers 70%+ is protected from new windows",
@@ -233,6 +246,30 @@ LoadConfig() {
                         "node.exe", "python.exe", "python3.exe", "aider.exe"]
     gAgentCmdFile := A_ScriptDir "\openhere.agent.cmd"
 
+    ; Apps that resize themselves: placed once, then left alone.
+    gSelfManageProcs := Map()
+    for mp in StrSplit(IniRead(path, "selfmanaging", "processes", ""), ",", " \t") {
+        mp := StrLower(Trim(mp))
+        if (mp != "")
+            gSelfManageProcs[mp] := true
+    }
+    if (gSelfManageProcs.Count = 0) {
+        for mp in ["taskmgr.exe", "perfmon.exe", "resmon.exe", "procmon.exe", "procexp.exe"]
+            gSelfManageProcs[mp] := true
+    }
+
+    ; Apps that open a new window from the running instance.
+    gSpawnProcs := Map()
+    for mp in StrSplit(IniRead(path, "spawns", "processes", ""), ",", " \t") {
+        mp := StrLower(Trim(mp))
+        if (mp != "")
+            gSpawnProcs[mp] := true
+    }
+    if (gSpawnProcs.Count = 0) {
+        for mp in ["windowsterminal.exe", "wt.exe"]
+            gSpawnProcs[mp] := true
+    }
+
     gRules := Map()
     ; parse [rules] from the file directly: IniRead cannot return a
     ; whole section in v2, and per-app rules are the escape hatch
@@ -267,6 +304,27 @@ Log(text) {
     ; UTF-8 on purpose: the default code page mangles the em dashes in the
     ; messages into "?X" and makes the log hard to read.
     try FileAppend(A_Now "  " text "`n", gLogPath, "UTF-8")
+}
+
+
+; ------------------------------------------------------------
+; App lists
+; ------------------------------------------------------------
+; Apps that arrange their own window (Task Manager, Performance
+; Monitor). They are placed once and then left alone: holding or
+; tidying them means OpenHere and the app keep correcting each other,
+; which is the "it keeps on tidying" the user reports.
+IsSelfManagingProc(proc) {
+    global gSelfManageProcs
+    return gSelfManageProcs.Has(StrLower(proc))
+}
+
+
+; Apps that open a new window from the running instance (Windows
+; Terminal does). Their new window stays with the app.
+IsSpawnAppProc(proc) {
+    global gSpawnProcs
+    return gSpawnProcs.Has(StrLower(proc))
 }
 
 
@@ -350,6 +408,19 @@ MonitorList() {
     DllCall("EnumDisplayMonitors", "ptr", 0, "ptr", 0, "ptr", cb, "ptr", 0)
     CallbackFree(cb)
     return mons
+}
+
+
+; The main screen: the one that carries the primary taskbar. It is
+; found at runtime, so the app behaves the same on any machine — the
+; primary screen is not "the horizontal one" or "monitor 1", it is
+; whatever Windows says it is.
+PrimaryMonitor() {
+    taskbar := DllCall("FindWindow", "str", "Shell_TrayWnd", "str", "", "ptr")
+    if taskbar
+        return MonitorFromHwnd(taskbar)
+    mons := MonitorList()
+    return mons.Length ? mons[1] : 0
 }
 
 
@@ -539,6 +610,8 @@ DetectGrid(occ, wa) {
 GridCells(grid, wa) {
     ; landscape fills down each column first (TL, BL, TR, BR);
     ; portrait fills across each row first (TL, TR, BL, BR).
+    ; ci/ri are the column/row index of the cell — the free-space code
+    ; needs them to find out which cells touch each other.
     waW := wa.right - wa.left, waH := wa.bottom - wa.top
     landscape := (waW >= waH)
     cols := grid.cols, rows := grid.rows
@@ -547,7 +620,8 @@ GridCells(grid, wa) {
     addCell(c, r) => cells.Push({l: wa.left + Round(cols[c] * waW),
                                  t: wa.top  + Round(rows[r] * waH),
                                  r: wa.left + Round(cols[c + 1] * waW),
-                                 b: wa.top  + Round(rows[r + 1] * waH)})
+                                 b: wa.top  + Round(rows[r + 1] * waH),
+                                 ci: c, ri: r})
     if (landscape) {
         Loop nCol {
             c := A_Index
@@ -567,6 +641,89 @@ GridCells(grid, wa) {
 
 GridName(grid) {
     return IsObject(grid) ? (grid.cols.Length - 1) "x" (grid.rows.Length - 1) : "none"
+}
+
+
+; ------------------------------------------------------------
+; Free space is a region, not a cell.
+;
+; The ladder fills a monitor one cell at a time, but what is left
+; over is not a cell: it is the empty part of the monitor. When the
+; bottom row of a 2x3 grid is empty, that row is one 1/3 slot, not
+; two 1/6 cells — and a window that lands there should fill the
+; whole row instead of one half of it.
+;
+; Touching free cells are merged into one region. The first rung of
+; the ladder is left alone: it is the base layout (halves on a
+; landscape screen, thirds on a portrait one) and its cells are
+; filled one at a time.
+; ------------------------------------------------------------
+GridAllowsMerge(grid, wa) {
+    if !IsObject(grid)
+        return false
+    first := LadderRungs(wa)[1]
+    ; the rungs all have a different shape, so the sizes are enough
+    return !(grid.cols.Length = first.cols.Length
+             && grid.rows.Length = first.rows.Length)
+}
+
+
+; The empty parts of the grid, in fill order. Each region is a
+; rectangle: {l, t, r, b, cells}.
+FreeRegions(cells, occ, allowMerge := true) {
+    byKey := Map()
+    free := Map()
+    for cell in cells {
+        key := cell.ci "," cell.ri
+        byKey[key] := cell
+        if !CellOccupied(cell, occ)
+            free[key] := true
+    }
+    regions := []
+    taken := Map()
+    for cell in cells {
+        key := cell.ci "," cell.ri
+        if !free.Has(key) || taken.Has(key)
+            continue
+        c0 := cell.ci, c1 := cell.ci, r0 := cell.ri, r1 := cell.ri
+        if allowMerge {
+            ; grow the rectangle as long as every cell it would add is free
+            changed := true
+            while changed {
+                changed := false
+                while free.Has((c1 + 1) "," r0) && free.Has((c1 + 1) "," r1) {
+                    c1 += 1
+                    changed := true
+                }
+                while free.Has((c0 - 1) "," r0) && free.Has((c0 - 1) "," r1) {
+                    c0 -= 1
+                    changed := true
+                }
+                while free.Has(c0 "," (r1 + 1)) && free.Has(c1 "," (r1 + 1)) {
+                    r1 += 1
+                    changed := true
+                }
+                while free.Has(c0 "," (r0 - 1)) && free.Has(c1 "," (r0 - 1)) {
+                    r0 -= 1
+                    changed := true
+                }
+            }
+        }
+        ci := c0
+        while ci <= c1 {
+            ri := r0
+            while ri <= r1 {
+                taken[ci "," ri] := true
+                ri += 1
+            }
+            ci += 1
+        }
+        tl := byKey[c0 "," r0]
+        br := byKey[c1 "," r1]
+        regions.Push({l: tl.l, t: tl.t, r: br.r, b: br.b,
+                      cells: (c1 - c0 + 1) * (r1 - r0 + 1)})
+    }
+    return regions
 }
 
 
@@ -746,6 +903,12 @@ TidyMayMove(hwnd, onlyPlaced) {
     if (onlyPlaced && !gPlaced.Has(hwnd))
         return false
     if (hwnd = WinExist("A"))
+        return false
+    ; An app that arranges its own window (Task Manager) must not be
+    ; flushed back into a slot: it would resize itself again and the
+    ; two would fight over the size.
+    if (DllCall("IsWindow", "ptr", hwnd, "int")
+        && IsSelfManagingProc(WinGetProcessName(hwnd)))
         return false
     ; A maximized window is where the user put it. Flushing it back into a
     ; cell is the "it keeps going back to half screen" complaint.
@@ -1324,6 +1487,43 @@ MonitorProtected(mon, excludeHwnd) {
 
 
 ; ------------------------------------------------------------
+; The screen an app's other window is on.
+;
+; Windows Terminal opens a new window from the running instance, on
+; whatever screen Windows feels like. The app's other window says
+; where the user actually works — that is where the new window
+; belongs. Following the cursor instead would scatter the app's
+; windows over the screens and can drop one on the main screen.
+; ------------------------------------------------------------
+InstanceWindowMonitor(hwnd) {
+    global gLastActive
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+    if !pid
+        return 0
+    mon := 0, bestAt := -1
+    for h in WinGetList() {
+        if (h = hwnd)
+            continue
+        if !DllCall("IsWindowVisible", "ptr", h, "int")
+            continue
+        if (WinGetMinMax(h) = -1)
+            continue
+        other := 0
+        DllCall("GetWindowThreadProcessId", "ptr", h, "uint*", &other, "uint")
+        if (other != pid)
+            continue
+        at := gLastActive.Has(h) ? gLastActive[h] : 0
+        if (at >= bestAt) {
+            bestAt := at
+            mon := MonitorFromHwnd(h)
+        }
+    }
+    return mon
+}
+
+
+; ------------------------------------------------------------
 ; Placement
 ; ------------------------------------------------------------
 MoveToMonitor(hwnd, targetMon, isRetry := false) {
@@ -1352,13 +1552,12 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
         if (gPlacement = "snap")
             Log("maximized newborn " hwnd ": occ=" occ.Length " grid=" GridName(grid))
         if (gPlacement = "snap" && grid != "") {
-            for cell in GridCells(grid, wa) {
-                if !CellOccupied(cell, occ) {
-                    WinRestoreGuarded(hwnd)
-                    SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
-                    Log("snapped maximized " hwnd " into " GridName(grid) " free cell")
-                    return {l: cell.l, t: cell.t, r: cell.r, b: cell.b}
-                }
+            regions := FreeRegions(GridCells(grid, wa), occ, GridAllowsMerge(grid, wa))
+            for region in regions {
+                WinRestoreGuarded(hwnd)
+                SetWindowPosRect(hwnd, region.l, region.t, region.r - region.l, region.b - region.t)
+                Log("snapped maximized " hwnd " into " GridName(grid) " free region")
+                return {l: region.l, t: region.t, r: region.r, b: region.b}
             }
         }
         if (gPlacement != "snap" || MonitorFromHwnd(hwnd) != targetMon) {
@@ -1406,12 +1605,15 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
             " grid=" GridName(grid) " browser=" isBrowser
             " viewport=" (wa.right - wa.left >= wa.bottom - wa.top ? "horizontal" : "vertical"))
         if (grid != "") {
-            for cell in GridCells(grid, wa) {
-                if !CellOccupied(cell, occAll) {
-                    SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
-                    Log("snapped " hwnd " into " GridName(grid) " free cell")
-                    return {l: cell.l, t: cell.t, r: cell.r, b: cell.b, kind: "cell"}
-                }
+            ; The free space is a region: an empty bottom row of a 2x3 grid
+            ; is one 1/3 slot, not two 1/6 cells. A window that lands
+            ; there fills the whole empty part.
+            regions := FreeRegions(GridCells(grid, wa), occAll, GridAllowsMerge(grid, wa))
+            for region in regions {
+                SetWindowPosRect(hwnd, region.l, region.t, region.r - region.l, region.b - region.t)
+                Log("snapped " hwnd " into " GridName(grid) " free region"
+                    " (" region.l "," region.t "->" region.r "," region.b ")")
+                return {l: region.l, t: region.t, r: region.r, b: region.b, kind: "cell"}
             }
         }
 
@@ -1442,9 +1644,12 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
             FitSplitPair(target.hwnd, keep, hwnd, spot)
             ; The partner just gave up half its slot. Hold that too, or the
             ; app restores its old size and the two windows overlap again.
+            ; An app that arranges itself is left alone — holding it would
+            ; start a fight over its own size.
             TrackPlacement(target.hwnd, targetMon, keep)
             MarkPlaced(target.hwnd, targetMon, keep)
-            ScheduleReassert(target.hwnd, targetMon, 2, keep, 2)
+            if (!IsSelfManagingProc(target.proc))
+                ScheduleReassert(target.hwnd, targetMon, 2, keep, 2)
             Log("crowded — split " target.hwnd " with " hwnd
                 " -> " keep.l "," keep.t "->" keep.r "," keep.b
                 " / " spot.l "," spot.t "->" spot.r "," spot.b)
@@ -1685,11 +1890,28 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     rule := gRules.Has(proc) ? gRules[proc] : "cursor"
 
     targetMon := 0
+    isSpawn := false
     if (rule = "never")
         return
     else if (rule = "cursor") {
-        pt := CursorPoint()
-        targetMon := MonitorFromPointPacked(pt.x, pt.y)
+        ; A window the running instance spawned belongs to that app's
+        ; session: it stays on the screen the app's other window is on
+        ; instead of following the cursor onto another screen. That also
+        ; keeps the main screen clean — a spawn only lands there when the
+        ; app itself lives there.
+        if IsSpawnAppProc(proc) {
+            spawnMon := InstanceWindowMonitor(hwnd)
+            if spawnMon {
+                targetMon := spawnMon
+                isSpawn := true
+                Log("spawn of " proc ": staying with the app on " Hex(spawnMon)
+                    " (main screen=" Hex(PrimaryMonitor()) ")")
+            }
+        }
+        if !targetMon {
+            pt := CursorPoint()
+            targetMon := MonitorFromPointPacked(pt.x, pt.y)
+        }
     } else if (SubStr(rule, 1, 8) = "monitor:") {
         n := Integer(SubStr(rule, 9))
         mons := MonitorList()
@@ -1761,12 +1983,20 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         ; hold them. Split placements get a shorter hold. Small/overlap
         ; fallbacks are left alone — re-asserting them is the "keeps bumping"
         ; behaviour the user sees on a full monitor.
-        if (kind = "cell")
-            ScheduleReassert(hwnd, targetMon, 2, desired, 3)
-        else if (kind = "split")
-            ScheduleReassert(hwnd, targetMon, 2, desired, 2)
-        if (kind = "cell") {
-            QueueDeferred(hwnd, "tidy", targetMon,,, 1400)
+        ;
+        ; Apps that arrange themselves are not held or tidied: OpenHere
+        ; and the app would keep correcting each other (Task Manager
+        ; resizes itself, and the tidy pulls it back). A spawned window
+        ; belongs to the app that opened it, so it is left alone too.
+        selfManaging := IsSelfManagingProc(proc) || isSpawn
+        if (!selfManaging) {
+            if (kind = "cell")
+                ScheduleReassert(hwnd, targetMon, 2, desired, 3)
+            else if (kind = "split")
+                ScheduleReassert(hwnd, targetMon, 2, desired, 2)
+            if (kind = "cell") {
+                QueueDeferred(hwnd, "tidy", targetMon,,, 1400)
+            }
         }
         ; Only foreground when we actually moved the window between monitors.
         ; Doing it for every placement sends a Win+Shift+Arrow round trip —
@@ -1959,6 +2189,9 @@ RePlaceRestored(hwnd, mon) {
         return
     if (WinGetMinMax(hwnd) != 0)
         return
+    ; An app that arranges itself stays where the app put it.
+    if IsSelfManagingProc(WinGetProcessName(hwnd))
+        return
     wa := MonitorWorkArea(mon)
     if MonitorProtected(mon, hwnd)
         return
@@ -1967,10 +2200,16 @@ RePlaceRestored(hwnd, mon) {
     if (grid = "")
         return
     cells := GridCells(grid, wa)
+    regions := FreeRegions(cells, occ, GridAllowsMerge(grid, wa))
     rc := VisibleRect(hwnd)
     for cell in cells {
         if (Abs(rc.left - cell.l) <= 8 && Abs(rc.top - cell.t) <= 8
             && Abs(rc.right - cell.r) <= 8 && Abs(rc.bottom - cell.b) <= 8)
+            return  ; already back in its slot
+    }
+    for region in regions {
+        if (Abs(rc.left - region.l) <= 8 && Abs(rc.top - region.t) <= 8
+            && Abs(rc.right - region.r) <= 8 && Abs(rc.bottom - region.b) <= 8)
             return  ; already back in its slot
     }
     cell := ""
@@ -1978,11 +2217,9 @@ RePlaceRestored(hwnd, mon) {
     if (st && IsObject(st.desired) && !CellOccupied(st.desired, occ))
         cell := st.desired
     if (!cell) {
-        for c in cells {
-            if !CellOccupied(c, occ) {
-                cell := c
-                break
-            }
+        for region in regions {
+            cell := region
+            break
         }
     }
     if (!cell)
@@ -2052,31 +2289,48 @@ DragWatch() {
     gDragSplitHwnd := 0, gDragSplitRect := 0
     if (grid != "") {
         cells := GridCells(grid, wa)
+        regions := FreeRegions(cells, occ, GridAllowsMerge(grid, wa))
         ; The cell under the cursor wins. When it is taken, halve its
         ; window instead of looking elsewhere: that is the only way to
         ; turn two stacked full-width windows into a side-by-side pair.
+        hovered := 0
         for cell in cells {
             if (mx < cell.l || mx > cell.r || my < cell.t || my > cell.b)
                 continue
-            t := DragTargetFor(cell, occ, mx, my)
-            if t {
-                found := t.cell
-                gDragSplitHwnd := t.splitHwnd
-                gDragSplitRect := t.splitRect
-            }
+            hovered := cell
             break
+        }
+        if hovered {
+            if (!CellOccupied(hovered, occ)) {
+                ; Free space: take the whole empty region, not one cell
+                ; of it. Dropping into an empty bottom row fills that
+                ; row instead of halving it.
+                for region in regions {
+                    if (mx < region.l || mx > region.r || my < region.t || my > region.b)
+                        continue
+                    found := region
+                    break
+                }
+                if !found
+                    found := hovered
+            } else {
+                t := DragTargetFor(hovered, occ, mx, my)
+                if t {
+                    found := t.cell
+                    gDragSplitHwnd := t.splitHwnd
+                    gDragSplitRect := t.splitRect
+                }
+            }
         }
         ; Cursor outside the grid, or an unsplittable cell: nearest free slot.
         if !found {
-            for cell in cells {
-                if CellOccupied(cell, occ)
-                    continue
-                cx := (cell.l + cell.r) // 2, cy := (cell.t + cell.b) // 2
-                dx := Max(0, Abs(mx - cx) - (cell.r - cell.l) // 2)
-                dy := Max(0, Abs(my - cy) - (cell.b - cell.t) // 2)
+            for region in regions {
+                cx := (region.l + region.r) // 2, cy := (region.t + region.b) // 2
+                dx := Max(0, Abs(mx - cx) - (region.r - region.l) // 2)
+                dy := Max(0, Abs(my - cy) - (region.b - region.t) // 2)
                 d := dx * dx + dy * dy
                 if (!found || d < bestDist) {
-                    found := cell, bestDist := d
+                    found := region, bestDist := d
                 }
             }
         }
@@ -2863,18 +3117,17 @@ SnapActiveWindow(hkName := "") {
     occ := CollectOccupied(mon, hwnd, wa)
     grid := DetectGrid(occ, wa)
     if (grid != "") {
-        for cell in GridCells(grid, wa) {
-            if !CellOccupied(cell, occ) {
-                if (WinGetMinMax(hwnd) = 1)
-                    WinRestoreGuarded(hwnd)
-                SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
-                TrackPlacement(hwnd, mon, cell)
-                MarkPlaced(hwnd, mon, cell)
-                ScheduleReassert(hwnd, mon, 1, cell, 2)
-                QueueDeferred(hwnd, "tidy", mon,,, 1400)
-                Log("snap-active " hwnd " into " grid " free cell")
-                return
-            }
+        regions := FreeRegions(GridCells(grid, wa), occ, GridAllowsMerge(grid, wa))
+        for region in regions {
+            if (WinGetMinMax(hwnd) = 1)
+                WinRestoreGuarded(hwnd)
+            SetWindowPosRect(hwnd, region.l, region.t, region.r - region.l, region.b - region.t)
+            TrackPlacement(hwnd, mon, region)
+            MarkPlaced(hwnd, mon, region)
+            ScheduleReassert(hwnd, mon, 1, region, 2)
+            QueueDeferred(hwnd, "tidy", mon,,, 1400)
+            Log("snap-active " hwnd " into " GridName(grid) " free region")
+            return
         }
     }
     Log("snap-active: no free cell for " hwnd)
@@ -2922,6 +3175,7 @@ gHookHandle := DllCall("SetWinEventHook",
 if !gHookHandle
     Log("SetWinEventHook FAILED — falling back is required (this should not happen)")
 Log("OpenHere running; hook=" Hex(gHookHandle) " ini=" ConfigPath())
+Log("main screen=" Hex(PrimaryMonitor()) " (the one with the primary taskbar)")
 
 ; ============================================================
 ;  Grouping — press the group hotkey, click the windows you want

@@ -55,31 +55,48 @@ DragWatch() {
     gDragSplitHwnd := 0, gDragSplitRect := 0
     if (grid != "") {
         cells := GridCells(grid, wa)
+        regions := FreeRegions(cells, occ, GridAllowsMerge(grid, wa))
         ; The cell under the cursor wins. When it is taken, halve its
         ; window instead of looking elsewhere: that is the only way to
         ; turn two stacked full-width windows into a side-by-side pair.
+        hovered := 0
         for cell in cells {
             if (mx < cell.l || mx > cell.r || my < cell.t || my > cell.b)
                 continue
-            t := DragTargetFor(cell, occ, mx, my)
-            if t {
-                found := t.cell
-                gDragSplitHwnd := t.splitHwnd
-                gDragSplitRect := t.splitRect
-            }
+            hovered := cell
             break
+        }
+        if hovered {
+            if (!CellOccupied(hovered, occ)) {
+                ; Free space: take the whole empty region, not one cell
+                ; of it. Dropping into an empty bottom row fills that
+                ; row instead of halving it.
+                for region in regions {
+                    if (mx < region.l || mx > region.r || my < region.t || my > region.b)
+                        continue
+                    found := region
+                    break
+                }
+                if !found
+                    found := hovered
+            } else {
+                t := DragTargetFor(hovered, occ, mx, my)
+                if t {
+                    found := t.cell
+                    gDragSplitHwnd := t.splitHwnd
+                    gDragSplitRect := t.splitRect
+                }
+            }
         }
         ; Cursor outside the grid, or an unsplittable cell: nearest free slot.
         if !found {
-            for cell in cells {
-                if CellOccupied(cell, occ)
-                    continue
-                cx := (cell.l + cell.r) // 2, cy := (cell.t + cell.b) // 2
-                dx := Max(0, Abs(mx - cx) - (cell.r - cell.l) // 2)
-                dy := Max(0, Abs(my - cy) - (cell.b - cell.t) // 2)
+            for region in regions {
+                cx := (region.l + region.r) // 2, cy := (region.t + region.b) // 2
+                dx := Max(0, Abs(mx - cx) - (region.r - region.l) // 2)
+                dy := Max(0, Abs(my - cy) - (region.b - region.t) // 2)
                 d := dx * dx + dy * dy
                 if (!found || d < bestDist) {
-                    found := cell, bestDist := d
+                    found := region, bestDist := d
                 }
             }
         }

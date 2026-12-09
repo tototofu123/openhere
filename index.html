@@ -39,11 +39,13 @@ footer { margin-top: 3em; padding-top: 1em; border-top: 1px solid var(--rule); f
 <ul class="ruled">
 <li><b>Follows the cursor.</b> A new window opens on the monitor your mouse is on. Windows that were already open before OpenHere started are left exactly where you had them.</li>
 <li><b>Tiles new windows into free slots.</b> It fills the next free slot on the monitor under your cursor instead of stacking: halves and thirds first, then 2 by 2, 2 by 3, up to 3 by 3, nine windows on one monitor. When the monitor is full, a new window splits a window in half instead of covering the others.</li>
+<li><b>Fills what is left over.</b> The empty part of a screen is one slot, not a grid cell: an empty bottom row is a full third of the screen, and the next window takes all of it.</li>
 <li><b>Drag to rearrange.</b> Dragging a window shows a blue preview of the cell it will land in. Drop it on a free cell to snap it there, or on a taken cell to halve that window and take the half under the cursor.</li>
 <li><b>Preserves state.</b> Maximized windows re-maximize on the target monitor. Fullscreen borderless windows are moved whole. Owned dialogs, like Save As, keep following their parent app.</li>
 <li><b>Protected monitors.</b> A monitor already covered by a fullscreen or maximized window, or by a media player covering most of it, is not tiled over. Your video never gets buried.</li>
 <li><b>Grouping.</b> Press Ctrl+Alt+G, click the windows you want to group, press Ctrl+Alt+G again to confirm. The members stack into one cell with a floating tab bar across the top. Click a tab to switch windows.</li>
 <li><b>Per-app rules.</b> Pin an app to one monitor, or tell OpenHere to leave it alone, in openhere.ini. Per-app rules win over the global behavior.</li>
+<li><b>Stays out of the way.</b> Apps that arrange their own window, like Task Manager, are left alone, and a window your terminal opened from its running instance stays with the terminal.</li>
 </ul>
 <h2>How to use it</h2>
 <p>Install AutoHotkey v2 once, then download OpenHere.ahk and double-click it. That is the whole install. It registers itself to launch at Windows startup on first run. No admin rights needed. Windows 10 and 11.</p>
@@ -55,7 +57,7 @@ footer { margin-top: 3em; padding-top: 1em; border-top: 1px solid var(--rule); f
 <tr><td><code>Ctrl+Alt+S</code></td><td>snap the active window into the next free cell</td></tr>
 <tr><td><code>Ctrl+Alt+T</code></td><td>flush drifted grid windows on the current monitor into place</td></tr>
 </table>
-<p><a href="https://raw.githubusercontent.com/tototofu123/openhere/main/dist/OpenHere.ahk">Download OpenHere.ahk (v1.0.3, single file)</a></p>
+<p><a href="https://raw.githubusercontent.com/tototofu123/openhere/main/dist/OpenHere.ahk">Download OpenHere.ahk (v1.0.4, single file)</a></p>
 <p><a href="https://github.com/tototofu123/openhere">View on GitHub</a></p>
 <footer><a href="https://tototofu123.github.io/">Hub</a> | <a href="https://tototofu.com/">tototofu.com</a> | <a href="https://lai.codes">lai.codes</a> | <a href="https://tototofu.com/certificates">Certificates</a> | <a href="https://tototofu.eu.cc/">Perihel daily</a> | <a href="https://laimanto.eu.cc/">LinkedIn status</a> | <a href="https://totolai.eu.cc/">Recent commits</a> | <a href="https://tototofu123.github.io/music-shuffler/">Music Shuffler demo</a> | <a href="https://tototofu123.github.io/mini-projects/">Mini Projects demo</a> | <a href="https://tototofu123.github.io/privacy.html">Privacy</a></footer>
 <script src="https://pub-c0c79e0aa41a4ab3b2471f33a653b969.r2.dev/promo.js"></script>
