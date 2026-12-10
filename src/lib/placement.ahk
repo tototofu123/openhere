@@ -6,8 +6,10 @@
 ; ------------------------------------------------------------
 ; returns true = manageable. Rejections are STABLE (ghost/shell — safe
 ; to mark seen) unless the failure is a TRANSIENT birth state (cloaked
-; / titleless), in which case &transientRej is set: the caller queues a
-; retry and drops the seen-mark so a later state is re-processed.
+; / titleless / tiny), in which case &transientRej is set: the caller
+; queues an escalating retry chain and, if the chain exhausts, releases
+; the seen-mark so the sweep re-offers the window instead of the
+; verdict becoming permanent.
 IsManageableWindow(hwnd, isRetry := false, &transientRej := false, fromHook := false) {
     global gSeen, SHELL_CLASSES, SHELL_PROCESSES
 
@@ -119,10 +121,13 @@ AlreadyPlaced(hwnd) {
 
 
 PrunePlaced() {
-    global gPlaced, gUserShape, gSplitAt
+    global gPlaced, gUserShape, gSplitAt, gWarmupSeen
     for hwnd in gPlaced.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gPlaced.Delete(hwnd)
+    for hwnd in gWarmupSeen.Clone()
+        if !DllCall("IsWindow", "ptr", hwnd)
+            gWarmupSeen.Delete(hwnd)
     for hwnd in gUserShape.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gUserShape.Delete(hwnd)
@@ -668,6 +673,18 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         return
     }
 
+    ; A window that already existed at startup is the user's, exactly
+    ; where they had it. The sweep already respects that via gSeen, but
+    ; the hook bypasses the seen check — and a pre-existing window fires
+    ; SHOW again when restored from the taskbar, which in snap mode used
+    ; to yank it into a free cell. Warmup-seen + never placed by us =
+    ; leave it alone. (A manual drag or snap marks it placed, which the
+    ; AlreadyPlaced check above wins over this gate.)
+    if (fromHook && IsWarmupWindow(hwnd)) {
+        Log("window " hwnd " existed at startup; leaving it where it is")
+        return
+    }
+
     ; mark seen on FIRST encounter: every window is processed once by
     ; the hook or the sweep (rejected ghosts included). Retries re-enter
     ; with isRetry=true (no mark); hook events re-enter with
@@ -677,11 +694,22 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     if !isRetry
         gSeen[hwnd] := true
     if transientRej {
-        ; birth state (cloaked/titleless): keep the seen-mark (the sweep
-        ; must not spin on it) and run an escalating retry chain — the
-        ; hook's SHOW event usually lands first anyway
+        ; Birth state (cloaked/titleless/tiny): keep the seen-mark while
+        ; the escalating retry chain runs (the sweep must not spin on it)
+        ; — the hook's SHOW event usually lands first anyway. But if the
+        ; chain exhausts (~12s of retries), release the seen-mark: a
+        ; slow-launching app cloaked longer than that would otherwise be
+        ; skipped by the sweep forever, seen-marked for a birth state
+        ; that has long passed. The sweep re-offers it, which re-marks
+        ; seen and starts a fresh chain; each cycle only re-checks, it
+        ; never moves the window.
         if (retryAttempt < 4)
             QueueDeferred(hwnd, "retry", 0, retryAttempt + 1, "", 400 * 2 ** (retryAttempt + 1))
+        else {
+            if (gSeen.Has(hwnd))
+                gSeen.Delete(hwnd)
+            Log("window " hwnd " still in a birth state after retries; releasing its seen-mark for the sweep")
+        }
         return
     }
     if !ok
@@ -836,10 +864,31 @@ PruneSeen() {
 ; desktop — without priming it would treat every already-open window as
 ; "new" and yank them all to the cursor (then snap them into cells).
 WarmupSeen() {
-    global gSeen
-    for hwnd in WinGetList()
+    global gSeen, gWarmupSeen
+    for hwnd in WinGetList() {
         gSeen[hwnd] := true
+        pid := 0
+        DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+        gWarmupSeen[hwnd] := {pid: pid}
+    }
     Log("warmup: marked " gSeen.Count " pre-existing windows as seen")
+}
+
+
+; Did this handle belong to a window that existed at startup? Pid-guarded
+; like gPlaced: a recycled handle must not inherit a dead window's
+; "leave it alone" verdict.
+IsWarmupWindow(hwnd) {
+    global gWarmupSeen
+    if !gWarmupSeen.Has(hwnd)
+        return false
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+    if (pid && pid != gWarmupSeen[hwnd].pid) {     ; handle was recycled
+        gWarmupSeen.Delete(hwnd)
+        return false
+    }
+    return true
 }
 
 

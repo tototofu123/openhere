@@ -168,6 +168,17 @@ fullWin := {l: 0, t: 0, r: 2560, b: 1528, proc: "notepad.exe", isBrowser: false,
 t := FindSplitTarget([fullWin], false, waL)
 Check(!t, "a monitor-covering window is never a split target")
 
+; --- rectangle union area (FindSmallSpot's overlap score)
+Check(RectsUnionArea([]) = 0, "union of nothing is zero")
+Check(RectsUnionArea([{l: 0, t: 0, r: 400, b: 509}, {l: 0, t: 0, r: 400, b: 509}]) = 400 * 509,
+    "identical overlapping rectangles count once, not twice")
+Check(RectsUnionArea([{l: 0, t: 0, r: 100, b: 100}, {l: 50, t: 50, r: 150, b: 150}]) = 17500,
+    "partial overlap subtracts the shared corner once")
+Check(RectsUnionArea([{l: 0, t: 0, r: 100, b: 100}, {l: 200, t: 0, r: 300, b: 100}]) = 20000,
+    "disjoint rectangles add up")
+Check(RectsUnionArea([{l: 0, t: 0, r: 300, b: 100}, {l: 50, t: 20, r: 80, b: 80}]) = 30000,
+    "a contained rectangle adds nothing")
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-grid.txt")
 ExitApp(fail ? 1 : 0)

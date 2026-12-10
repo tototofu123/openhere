@@ -432,6 +432,81 @@ FindSplitTarget(occ, isBrowser, wa) {
 }
 
 
+; Area of the union of axis-aligned rectangles {l,t,r,b}. Summing the
+; per-rectangle intersections instead double-counts wherever obstacles
+; overlap each other, which distorts the least-overlap choice in
+; FindSmallSpot (a spot under two overlapping windows looked worse than
+; a spot under one larger window with more real cover). Slab method:
+; between consecutive distinct x-edges the set of covering rectangles is
+; constant, so the covered height there is a 1-D interval union.
+RectsUnionArea(rects) {
+    if (rects.Length = 0)
+        return 0
+    xs := []
+    for r in rects {
+        for x in [r.l, r.r] {
+            seen := false
+            for ux in xs
+                if (ux = x) {
+                    seen := true
+                    break
+                }
+            if !seen
+                xs.Push(x)
+        }
+    }
+    ; insertion sort, n is tiny (<= 2 per rectangle)
+    Loop xs.Length {
+        i := A_Index
+        while (i > 1 && xs[i - 1] > xs[i]) {
+            tmp := xs[i - 1]
+            xs[i - 1] := xs[i]
+            xs[i] := tmp
+            i -= 1
+        }
+    }
+    area := 0
+    Loop (xs.Length - 1) {
+        x0 := xs[A_Index], x1 := xs[A_Index + 1]
+        if (x1 <= x0)
+            continue
+        ivals := []
+        for r in rects {
+            if (r.l <= x0 && r.r >= x1 && r.b > r.t)
+                ivals.Push({t: r.t, b: r.b})
+        }
+        if (ivals.Length = 0)
+            continue
+        ; sort intervals by top the same way, then merge
+        Loop ivals.Length {
+            i := A_Index
+            while (i > 1 && ivals[i - 1].t > ivals[i].t) {
+                tmp := ivals[i - 1]
+                ivals[i - 1] := ivals[i]
+                ivals[i] := tmp
+                i -= 1
+            }
+        }
+        coveredH := 0
+        curT := ivals[1].t, curB := ivals[1].b
+        for i, iv in ivals {
+            if (i = 1)
+                continue
+            if (iv.t <= curB) {
+                if (iv.b > curB)
+                    curB := iv.b
+            } else {
+                coveredH += curB - curT
+                curT := iv.t, curB := iv.b
+            }
+        }
+        coveredH += curB - curT
+        area += (x1 - x0) * coveredH
+    }
+    return area
+}
+
+
 ; A small, readable window: about 1/8 of the monitor's area. Try that size
 ; first, then 1/4, in the first gap that avoids every existing window and its
 ; title-bar buttons. If nothing fits, pick the position with the least overlap.
@@ -452,13 +527,16 @@ FindSmallSpot(wa, obstacles) {
                 x := wa.left + Round(c * spanX / 12)
                 y := wa.top + Round(r * spanY / 12)
                 cand := {l: x, t: y, r: x + ww, b: y + wh}
-                cover := 0
+                ; Real covered area (union), not the sum of overlaps:
+                ; overlapping obstacles must not count the same pixels twice.
+                hits := []
                 for w in obstacles {
                     ol := Max(x, w.l), ot := Max(y, w.t)
                     orr := Min(x + ww, w.r), ob := Min(y + wh, w.b)
                     if (orr > ol && ob > ot)
-                        cover += (orr - ol) * (ob - ot)
+                        hits.Push({l: ol, t: ot, r: orr, b: ob})
                 }
+                cover := RectsUnionArea(hits)
                 if (cover = 0)
                     return cand
                 if (!best || cover < bestCover) {

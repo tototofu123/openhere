@@ -71,6 +71,7 @@ SHELL_PROCESSES := [
 
 ; ---- state
 gSeen := Map()          ; hwnd -> true (already handled)
+gWarmupSeen := Map()    ; hwnd -> {pid} for windows that existed at startup (never auto-placed)
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
 gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)
@@ -947,6 +948,81 @@ FindSplitTarget(occ, isBrowser, wa) {
 }
 
 
+; Area of the union of axis-aligned rectangles {l,t,r,b}. Summing the
+; per-rectangle intersections instead double-counts wherever obstacles
+; overlap each other, which distorts the least-overlap choice in
+; FindSmallSpot (a spot under two overlapping windows looked worse than
+; a spot under one larger window with more real cover). Slab method:
+; between consecutive distinct x-edges the set of covering rectangles is
+; constant, so the covered height there is a 1-D interval union.
+RectsUnionArea(rects) {
+    if (rects.Length = 0)
+        return 0
+    xs := []
+    for r in rects {
+        for x in [r.l, r.r] {
+            seen := false
+            for ux in xs
+                if (ux = x) {
+                    seen := true
+                    break
+                }
+            if !seen
+                xs.Push(x)
+        }
+    }
+    ; insertion sort, n is tiny (<= 2 per rectangle)
+    Loop xs.Length {
+        i := A_Index
+        while (i > 1 && xs[i - 1] > xs[i]) {
+            tmp := xs[i - 1]
+            xs[i - 1] := xs[i]
+            xs[i] := tmp
+            i -= 1
+        }
+    }
+    area := 0
+    Loop (xs.Length - 1) {
+        x0 := xs[A_Index], x1 := xs[A_Index + 1]
+        if (x1 <= x0)
+            continue
+        ivals := []
+        for r in rects {
+            if (r.l <= x0 && r.r >= x1 && r.b > r.t)
+                ivals.Push({t: r.t, b: r.b})
+        }
+        if (ivals.Length = 0)
+            continue
+        ; sort intervals by top the same way, then merge
+        Loop ivals.Length {
+            i := A_Index
+            while (i > 1 && ivals[i - 1].t > ivals[i].t) {
+                tmp := ivals[i - 1]
+                ivals[i - 1] := ivals[i]
+                ivals[i] := tmp
+                i -= 1
+            }
+        }
+        coveredH := 0
+        curT := ivals[1].t, curB := ivals[1].b
+        for i, iv in ivals {
+            if (i = 1)
+                continue
+            if (iv.t <= curB) {
+                if (iv.b > curB)
+                    curB := iv.b
+            } else {
+                coveredH += curB - curT
+                curT := iv.t, curB := iv.b
+            }
+        }
+        coveredH += curB - curT
+        area += (x1 - x0) * coveredH
+    }
+    return area
+}
+
+
 ; A small, readable window: about 1/8 of the monitor's area. Try that size
 ; first, then 1/4, in the first gap that avoids every existing window and its
 ; title-bar buttons. If nothing fits, pick the position with the least overlap.
@@ -967,13 +1043,16 @@ FindSmallSpot(wa, obstacles) {
                 x := wa.left + Round(c * spanX / 12)
                 y := wa.top + Round(r * spanY / 12)
                 cand := {l: x, t: y, r: x + ww, b: y + wh}
-                cover := 0
+                ; Real covered area (union), not the sum of overlaps:
+                ; overlapping obstacles must not count the same pixels twice.
+                hits := []
                 for w in obstacles {
                     ol := Max(x, w.l), ot := Max(y, w.t)
                     orr := Min(x + ww, w.r), ob := Min(y + wh, w.b)
                     if (orr > ol && ob > ot)
-                        cover += (orr - ol) * (ob - ot)
+                        hits.Push({l: ol, t: ot, r: orr, b: ob})
                 }
+                cover := RectsUnionArea(hits)
                 if (cover = 0)
                     return cand
                 if (!best || cover < bestCover) {
@@ -1327,8 +1406,10 @@ PollAgentCommands() {
 ; ------------------------------------------------------------
 ; returns true = manageable. Rejections are STABLE (ghost/shell — safe
 ; to mark seen) unless the failure is a TRANSIENT birth state (cloaked
-; / titleless), in which case &transientRej is set: the caller queues a
-; retry and drops the seen-mark so a later state is re-processed.
+; / titleless / tiny), in which case &transientRej is set: the caller
+; queues an escalating retry chain and, if the chain exhausts, releases
+; the seen-mark so the sweep re-offers the window instead of the
+; verdict becoming permanent.
 IsManageableWindow(hwnd, isRetry := false, &transientRej := false, fromHook := false) {
     global gSeen, SHELL_CLASSES, SHELL_PROCESSES
 
@@ -1440,10 +1521,13 @@ AlreadyPlaced(hwnd) {
 
 
 PrunePlaced() {
-    global gPlaced, gUserShape, gSplitAt
+    global gPlaced, gUserShape, gSplitAt, gWarmupSeen
     for hwnd in gPlaced.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gPlaced.Delete(hwnd)
+    for hwnd in gWarmupSeen.Clone()
+        if !DllCall("IsWindow", "ptr", hwnd)
+            gWarmupSeen.Delete(hwnd)
     for hwnd in gUserShape.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gUserShape.Delete(hwnd)
@@ -1989,6 +2073,18 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         return
     }
 
+    ; A window that already existed at startup is the user's, exactly
+    ; where they had it. The sweep already respects that via gSeen, but
+    ; the hook bypasses the seen check — and a pre-existing window fires
+    ; SHOW again when restored from the taskbar, which in snap mode used
+    ; to yank it into a free cell. Warmup-seen + never placed by us =
+    ; leave it alone. (A manual drag or snap marks it placed, which the
+    ; AlreadyPlaced check above wins over this gate.)
+    if (fromHook && IsWarmupWindow(hwnd)) {
+        Log("window " hwnd " existed at startup; leaving it where it is")
+        return
+    }
+
     ; mark seen on FIRST encounter: every window is processed once by
     ; the hook or the sweep (rejected ghosts included). Retries re-enter
     ; with isRetry=true (no mark); hook events re-enter with
@@ -1998,11 +2094,22 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     if !isRetry
         gSeen[hwnd] := true
     if transientRej {
-        ; birth state (cloaked/titleless): keep the seen-mark (the sweep
-        ; must not spin on it) and run an escalating retry chain — the
-        ; hook's SHOW event usually lands first anyway
+        ; Birth state (cloaked/titleless/tiny): keep the seen-mark while
+        ; the escalating retry chain runs (the sweep must not spin on it)
+        ; — the hook's SHOW event usually lands first anyway. But if the
+        ; chain exhausts (~12s of retries), release the seen-mark: a
+        ; slow-launching app cloaked longer than that would otherwise be
+        ; skipped by the sweep forever, seen-marked for a birth state
+        ; that has long passed. The sweep re-offers it, which re-marks
+        ; seen and starts a fresh chain; each cycle only re-checks, it
+        ; never moves the window.
         if (retryAttempt < 4)
             QueueDeferred(hwnd, "retry", 0, retryAttempt + 1, "", 400 * 2 ** (retryAttempt + 1))
+        else {
+            if (gSeen.Has(hwnd))
+                gSeen.Delete(hwnd)
+            Log("window " hwnd " still in a birth state after retries; releasing its seen-mark for the sweep")
+        }
         return
     }
     if !ok
@@ -2157,10 +2264,31 @@ PruneSeen() {
 ; desktop — without priming it would treat every already-open window as
 ; "new" and yank them all to the cursor (then snap them into cells).
 WarmupSeen() {
-    global gSeen
-    for hwnd in WinGetList()
+    global gSeen, gWarmupSeen
+    for hwnd in WinGetList() {
         gSeen[hwnd] := true
+        pid := 0
+        DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+        gWarmupSeen[hwnd] := {pid: pid}
+    }
     Log("warmup: marked " gSeen.Count " pre-existing windows as seen")
+}
+
+
+; Did this handle belong to a window that existed at startup? Pid-guarded
+; like gPlaced: a recycled handle must not inherit a dead window's
+; "leave it alone" verdict.
+IsWarmupWindow(hwnd) {
+    global gWarmupSeen
+    if !gWarmupSeen.Has(hwnd)
+        return false
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+    if (pid && pid != gWarmupSeen[hwnd].pid) {     ; handle was recycled
+        gWarmupSeen.Delete(hwnd)
+        return false
+    }
+    return true
 }
 
 
@@ -2720,7 +2848,12 @@ BuildTray() {
     A_TrayMenu.Add("Reload rules", MenuReloadRules)
     A_TrayMenu.Add()
     A_TrayMenu.Add("Quit", MenuQuit)
-    A_TrayMenu.Click := 1
+    ; Single left-click toggles via the default item. The property is
+    ; ClickCount — ".Click := 1" silently sets an unused expando property
+    ; and leaves ClickCount at 2 (verified against AHK itself).
+    ; No OnMessage(0x404) handler on top of this: AHK fires the default
+    ; item on WM_LBUTTONDOWN, and an UP handler would toggle twice.
+    A_TrayMenu.ClickCount := 1
     A_TrayMenu.Default := "Enabled`t(what makes windows follow you)"
     RefreshTray()
 }
@@ -2777,13 +2910,6 @@ UpdateTrayIcon() {
     if (p != "")
         TraySetIcon(p)
     A_IconTip := gEnabled ? "OpenHere — ON (left-click to pause)" : "OpenHere — OFF (left-click to resume)"
-}
-
-
-OnTrayIconMsg(wParam, lParam, msg, hwnd) {
-    global
-    if (lParam = 0x202)          ; WM_LBUTTONUP on the tray icon
-        MenuToggleEnabled()
 }
 
 
@@ -3395,7 +3521,9 @@ SetTimer(WatchUserShape, 60)   ; a window the user is resizing is theirs, not ou
 WarmupSeen()   ; never treat the windows you already had as "new" on launch
 SetTimer(SweepNewWindows, 700)   ; hook fallback: catch windows the hook missed
 RegisterHotkeys()
-OnMessage(0x404, OnTrayIconMsg)   ; tray icon left-click = toggle
+; Tray left-click toggle lives in BuildTray (ClickCount=1 + Default item).
+; Do NOT also register OnMessage(0x404): the menu fires on WM_LBUTTONDOWN
+; and an OnMessage UP handler would toggle a second time per click.
 try WriteToggleHelper()
 catch Error as err
     Log("toggle helper failed: " err.Message)

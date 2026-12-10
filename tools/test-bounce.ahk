@@ -171,6 +171,57 @@ RememberShape(4242, {left: 10, top: 20, right: 900, bottom: 700})
 Check(gMaxState[4242].desired.r = 900, "the shape the user gave the window is remembered")
 Check(gMaxState[4242].desired.l = 10, "the remembered shape keeps its place")
 
+; --- a birth-state window's seen-mark is released when retries exhaust --
+; A tiny window is transient-rejected. While the retry chain runs, the
+; seen-mark stays (the sweep must not spin). When the chain exhausts, the
+; mark is released so the ~700ms sweep re-offers the window instead of it
+; being skipped forever — a slow launcher cloaked >12s still gets placed
+; once it becomes manageable.
+tg := Gui()
+tg.Add("Text",, "tiny")
+tg.Show("x80 y80 w200 h100")
+Sleep(250)
+th := tg.Hwnd
+Check(th != 0, "created a tiny test window")
+
+; warmup gate: a window that existed at startup is left alone by the hook
+gWarmupSeen := Map()
+gSeen := Map()
+gPlaced := Map()
+tgPid := 0
+DllCall("GetWindowThreadProcessId", "ptr", th, "uint*", &tgPid, "uint")
+gWarmupSeen[th] := {pid: tgPid}
+before := VisibleRect(th)
+HandleWindow(th, false, true)
+after := VisibleRect(th)
+Check(before.left = after.left && before.top = after.top
+    && before.right = after.right && before.bottom = after.bottom,
+    "a pre-existing window is not moved when the hook reports it")
+Check(!AlreadyPlaced(th), "a pre-existing window is not placed by the hook")
+Check(!gSeen.Has(th), "the warmup gate runs before the window is even marked seen")
+
+; a recycled handle (pid mismatch) drops the warmup verdict
+gWarmupSeen[th] := {pid: 999999999}
+HandleWindow(th, false, true)
+Check(!gWarmupSeen.Has(th), "a recycled handle does not inherit the warmup verdict")
+
+; transient chain: attempt 3 keeps the seen-mark and queues a retry ...
+gSeen.Delete(th)
+gPending := []
+HandleWindow(th, false, false, 3)
+Check(gSeen.Has(th), "the seen-mark stays while retries remain")
+hasRetry := false
+for item in gPending
+    if (item.hwnd = th && item.kind = "retry")
+        hasRetry := true
+Check(hasRetry, "a birth-state window gets a retry queued")
+
+; ... and exhaustion (attempt 4) releases it for the sweep
+gSeen.Delete(th)
+HandleWindow(th, false, false, 4)
+Check(!gSeen.Has(th), "the seen-mark is released when the retry chain exhausts")
+try tg.Destroy()
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-bounce.txt")
 ExitApp(fail ? 1 : 0)

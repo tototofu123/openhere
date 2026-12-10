@@ -22,7 +22,12 @@ BuildTray() {
     A_TrayMenu.Add("Reload rules", MenuReloadRules)
     A_TrayMenu.Add()
     A_TrayMenu.Add("Quit", MenuQuit)
-    A_TrayMenu.Click := 1
+    ; Single left-click toggles via the default item. The property is
+    ; ClickCount — ".Click := 1" silently sets an unused expando property
+    ; and leaves ClickCount at 2 (verified against AHK itself).
+    ; No OnMessage(0x404) handler on top of this: AHK fires the default
+    ; item on WM_LBUTTONDOWN, and an UP handler would toggle twice.
+    A_TrayMenu.ClickCount := 1
     A_TrayMenu.Default := "Enabled`t(what makes windows follow you)"
     RefreshTray()
 }
@@ -79,13 +84,6 @@ UpdateTrayIcon() {
     if (p != "")
         TraySetIcon(p)
     A_IconTip := gEnabled ? "OpenHere — ON (left-click to pause)" : "OpenHere — OFF (left-click to resume)"
-}
-
-
-OnTrayIconMsg(wParam, lParam, msg, hwnd) {
-    global
-    if (lParam = 0x202)          ; WM_LBUTTONUP on the tray icon
-        MenuToggleEnabled()
 }
 
 

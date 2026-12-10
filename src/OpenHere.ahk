@@ -71,6 +71,7 @@ SHELL_PROCESSES := [
 
 ; ---- state
 gSeen := Map()          ; hwnd -> true (already handled)
+gWarmupSeen := Map()    ; hwnd -> {pid} for windows that existed at startup (never auto-placed)
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
 gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)
@@ -148,7 +149,9 @@ SetTimer(WatchUserShape, 60)   ; a window the user is resizing is theirs, not ou
 WarmupSeen()   ; never treat the windows you already had as "new" on launch
 SetTimer(SweepNewWindows, 700)   ; hook fallback: catch windows the hook missed
 RegisterHotkeys()
-OnMessage(0x404, OnTrayIconMsg)   ; tray icon left-click = toggle
+; Tray left-click toggle lives in BuildTray (ClickCount=1 + Default item).
+; Do NOT also register OnMessage(0x404): the menu fires on WM_LBUTTONDOWN
+; and an OnMessage UP handler would toggle a second time per click.
 try WriteToggleHelper()
 catch Error as err
     Log("toggle helper failed: " err.Message)
