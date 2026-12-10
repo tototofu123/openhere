@@ -676,10 +676,15 @@ GridName(grid) {
 ; two 1/6 cells — and a window that lands there should fill the
 ; whole row instead of one half of it.
 ;
-; Touching free cells are merged into one region. The first rung of
-; the ladder is left alone: it is the base layout (halves on a
-; landscape screen, thirds on a portrait one) and its cells are
-; filled one at a time.
+; Touching free cells may merge into one region, but only when the
+; merged rectangle is exactly a slot of some rung of the ladder: the
+; bottom row of a portrait 2x3 is the bottom third of the 1x3 rung, so
+; it merges. The right column of a portrait 2x3 is no rung's slot (the
+; portrait ladder has no vertical bands), so it does NOT merge — the
+; next window takes the top-right cell, not the whole right side.
+; The first rung of the ladder is left alone entirely: it is the base
+; layout (halves on a landscape screen, thirds on a portrait one) and
+; its cells are filled one at a time.
 ; ------------------------------------------------------------
 GridAllowsMerge(grid, wa) {
     if !IsObject(grid)
@@ -691,17 +696,41 @@ GridAllowsMerge(grid, wa) {
 }
 
 
+; Is this rectangle exactly one slot of any rung of this monitor's
+; ladder? wa is the work-area rect the cells were computed from.
+RectIsRungSlot(l, t, r, b, wa) {
+    for rung in LadderRungs(wa) {
+        for c in GridCells(rung, wa) {
+            if (Abs(c.l - l) <= 2 && Abs(c.t - t) <= 2
+                && Abs(c.r - r) <= 2 && Abs(c.b - b) <= 2)
+                return true
+        }
+    }
+    return false
+}
+
+
 ; The empty parts of the grid, in fill order. Each region is a
 ; rectangle: {l, t, r, b, cells}.
 FreeRegions(cells, occ, allowMerge := true) {
     byKey := Map()
     free := Map()
+    waL := waT := 0, waR := waB := 0
+    firstCell := true
     for cell in cells {
         key := cell.ci "," cell.ri
         byKey[key] := cell
         if !CellOccupied(cell, occ)
             free[key] := true
+        if firstCell {
+            waL := cell.l, waT := cell.t, waR := cell.r, waB := cell.b
+            firstCell := false
+        } else {
+            waL := Min(waL, cell.l), waT := Min(waT, cell.t)
+            waR := Max(waR, cell.r), waB := Max(waB, cell.b)
+        }
     }
+    wa := {left: waL, top: waT, right: waR, bottom: waB}
     regions := []
     taken := Map()
     for cell in cells {
@@ -782,6 +811,19 @@ FreeRegions(cells, occ, allowMerge := true) {
                         break
                     r0 -= 1
                     changed := true
+                }
+            }
+            ; The grown rectangle is only handed out whole when it is a
+            ; real slot of the ladder (see the header comment). Anything
+            ; else — a full-height column on a portrait screen, the whole
+            ; monitor, an L-corner sum — falls back to the seed cell,
+            ; which is the next slot in fill order.
+            if (c1 > c0 || r1 > r0) {
+                gTl := byKey[c0 "," r0]
+                gBr := byKey[c1 "," r1]
+                if !RectIsRungSlot(gTl.l, gTl.t, gBr.r, gBr.b, wa) {
+                    c0 := cell.ci, c1 := cell.ci
+                    r0 := cell.ri, r1 := cell.ri
                 }
             }
         }

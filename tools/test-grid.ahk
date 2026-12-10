@@ -93,7 +93,9 @@ Check(regions.Length = 1, "the empty bottom row is one free region")
 Check(regions[1].l = 2560 && regions[1].r = 4000, "the free region spans the full width")
 Check(regions[1].t = 1830 && regions[1].b = 2667, "the free region is the bottom third")
 
-; A free column is one region too.
+; A free column on a portrait screen is NOT one region: the portrait
+; ladder has no vertical-band slot, so the next window takes the
+; top-right cell only, not the whole right side.
 occP2 := [
     {l: 2560, t: 155, r: 3280, b: 992, solid: true},
     {l: 2560, t: 992, r: 3280, b: 1830, solid: true},
@@ -101,9 +103,19 @@ occP2 := [
 ]
 g := DetectGrid(occP2, waP)
 regions := FreeRegions(GridCells(g, waP), occP2, GridAllowsMerge(g, waP))
-Check(regions.Length = 1, "the empty column is one free region")
-Check(regions[1].l = 3280 && regions[1].r = 4000, "the free region is the right column")
-Check(regions[1].t = 155 && regions[1].b = 2667, "the free region is the full height")
+Check(regions.Length = 3, "the empty right column stays three cells")
+Check(regions[1].l = 3280 && regions[1].r = 4000, "the next slot is the right column's top cell")
+Check(regions[1].t = 155 && regions[1].b = 992, "the next slot is the top-right cell, not the full height")
+
+; The live report: only the top-left cell taken — the newcomer gets the
+; top-right cell, never the whole right side.
+occP4 := [
+    {l: 2560, t: 155, r: 3280, b: 992, solid: true}
+]
+g := DetectGrid(occP4, waP)
+regions := FreeRegions(GridCells(g, waP), occP4, GridAllowsMerge(g, waP))
+Check(regions[1].l = 3280 && regions[1].t = 155 && regions[1].r = 4000 && regions[1].b = 992,
+    "with only the top-left taken, the next window gets the top-right cell")
 
 ; Split free space: an occupied cell in the middle keeps the regions apart.
 occP3 := [
