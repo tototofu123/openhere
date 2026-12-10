@@ -155,9 +155,9 @@ The slot ladder fills a screen one cell at a time, but the space that is left ov
 
 Now the empty part is one region:
 
-- **A new window fills the whole empty region.** An empty bottom row is one 1/3 slot, an empty column is one full-height strip. Touching free cells are merged into a single region.
+- **A new window fills the whole empty region — when that region is a real slot.** An empty bottom row is one 1/3 slot and merges into a single region. Free cells only merge when the merged rectangle is exactly a slot of some rung of the ladder: the right column of a portrait screen is no rung's slot, so the next window takes the top-right cell instead of the whole right side.
 - **The first rung still fills one cell at a time.** An empty landscape screen still gives the first window the left half and an empty portrait screen the top third — that is the base layout, not leftover space.
-- **Dropping a window into an empty part fills that part.** The blue highlight shows the whole empty region, and the window lands on all of it instead of one cell of it. Dropping on a window that is already there still splits that window in half, so two stacked full-width windows can become side by side.
+- **Dropping a window into an empty part fills that part.** The blue highlight shows the region the window will take — a whole bottom row when the row is one slot, one cell when it is not — instead of always halving it. Dropping on a window that is already there still splits that window in half, so two stacked full-width windows can become side by side.
 
 ### Apps that arrange themselves (v1.0.4)
 
@@ -238,6 +238,7 @@ The AHK launcher is a GUI program, so a shell that waits for it needs `Start-Pro
 - **v1.0.2** — one placement per window, short bounded holds, no taskbar round trip, tidy that leaves your windows alone. Done.
 - **v1.0.3** — a maximized window stays maximized, a window you resize keeps your size, a drag to the top keeps the maximize. Done.
 - **v1.0.4** — leftover space is filled as a region, apps that arrange themselves are left alone, spawned windows stay with their app. Done.
+- **v1.0.5** — audit fixes: region merge never swallows an occupied cell, group tabs and the watchdog no longer wedge, paused means paused for drags, hand-resized windows are left alone, restore follows the window's current monitor, the tray toggles once per click, and the build fails loudly instead of shipping a broken single file. Done.
 - **later** — per-group persistence across restarts, drag-to-reorder tabs, per-monitor snap-style presets, experimental shell-surface following (Start/search).
 
 ## Origin
