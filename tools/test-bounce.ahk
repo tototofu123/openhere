@@ -151,6 +151,8 @@ Check(HoldBlockedReason(9999, "", 0, false) = "restored by the user",
     "a window the user restored is not maximized again")
 Check(HoldBlockedReason(9999, "", 1, false) = "",
     "a window left maximized on its monitor is still held")
+Check(HoldBlockedReason(9999, slot, -1, false) = "minimized",
+    "a minimized window is not moved or burned a re-assert on")
 
 ; --- the user's own resize drops the hold ------------------------
 ; A window the user drags wider must keep that width. The hold is

@@ -8,7 +8,15 @@
 ; possible to refill a cell after another window was closed.
 ; ------------------------------------------------------------
 DragWatch() {
-    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect, gEnabled
+    ; Paused means paused: no snapping, no splitting, nothing. The master
+    ; toggle is checked on every other entry point; the drag path was the
+    ; one exception (a drop while paused still moved windows).
+    if !gEnabled {
+        if gDragHwnd
+            CancelDrag()
+        return
+    }
     if !GetKeyState("LButton", "P") {
         if gDragHwnd
             FinishDrag()
@@ -108,7 +116,9 @@ DragWatch() {
     }
     gDragCell := found
     gDragMon := mon
-    key := mon "-" found.l "-" found.t
+    ; The key must include the size: a target that keeps its top-left but
+    ; grows (half-cell split -> whole free region) has to re-render.
+    key := mon "-" found.l "-" found.t "-" found.r "-" found.b
     if (key != gDragLastCellKey) {
         gDragLastCellKey := key
         ShowDragOverlay(found)
@@ -195,7 +205,11 @@ HideDragOverlay() {
 
 
 FinishDrag() {
-    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragSplitHwnd, gDragSplitRect, gSplitAt, gMaxState
+    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragSplitHwnd, gDragSplitRect, gSplitAt, gMaxState, gEnabled
+    if !gEnabled {
+        CancelDrag()
+        return
+    }
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
         hwnd := gDragHwnd
         cell := gDragCell
@@ -222,9 +236,12 @@ FinishDrag() {
             MarkPlaced(hwnd, gDragMon, cell)
             ; The owner gave up half its slot and the dropped window has
             ; just found its place. Hold both briefly, or an app that
-            ; restores its own size undoes the split right away.
-            ScheduleReassert(gDragSplitHwnd, gDragMon, 2, keep, 2)
-            ScheduleReassert(hwnd, gDragMon, 2, cell, 2)
+            ; restores its own size undoes the split right away. Apps that
+            ; arrange themselves (Task Manager) are never held, even here.
+            if !IsSelfManagingProc(WinGetProcessName(gDragSplitHwnd))
+                ScheduleReassert(gDragSplitHwnd, gDragMon, 2, keep, 2)
+            if !IsSelfManagingProc(WinGetProcessName(hwnd))
+                ScheduleReassert(hwnd, gDragMon, 2, cell, 2)
             gSplitAt[gDragSplitHwnd] := A_TickCount
             Log("drag: split " gDragSplitHwnd " with " hwnd
                 " -> " keep.l "," keep.t "->" keep.r "," keep.b
@@ -233,7 +250,8 @@ FinishDrag() {
             SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
             TrackPlacement(hwnd, gDragMon, cell)
             MarkPlaced(hwnd, gDragMon, cell)
-            ScheduleReassert(hwnd, gDragMon, 1, cell, 2)
+            if !IsSelfManagingProc(WinGetProcessName(hwnd))
+                ScheduleReassert(hwnd, gDragMon, 1, cell, 2)
             Log("drag: snapped " hwnd " into " cell.l "," cell.t " on " Hex(gDragMon))
         }
         ; Windows pins a taskbar button to the monitor where the drag started.

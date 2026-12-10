@@ -56,6 +56,11 @@ gPlaced := Map()        ; hwnd -> {pid, mon, desired} for windows we already pla
 gMaxState := Map()      ; hwnd -> {mm, full, mon, desired} for windows we placed
 gRestoreGuard := Map()  ; hwnd -> tick when OpenHere itself restored the window
 gUserShape := Map()     ; hwnd -> last shape seen while the mouse button was down
+gSelfManageProcs := Map()  ; proc -> true (apps that arrange themselves)
+gSpawnProcs := Map()       ; proc -> true (apps that spawn from a running instance)
+gBarVisibility := "always" ; group tab bar visibility (LoadConfig default)
+gGroupStyle := "overlap"   ; group member display style (LoadConfig default)
+gMediaProcs := Map()       ; media-player process names
 
 ; ---- agent-launched windows (issue #1)
 gAgentQuiet := true

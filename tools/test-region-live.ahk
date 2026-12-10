@@ -45,6 +45,7 @@ Say(v) {
     FileAppend(v "`n", A_Temp "\oh-region-trace.txt", "UTF-8")
 }
 fail := 0
+skipped := false
 Check(ok, label) {
     global fail
     if !ok
@@ -67,7 +68,8 @@ for m in MonitorList() {
 }
 if !portrait {
     Say("SKIP no portrait screen on this machine")
-    ExitApp
+    FileAppend(out, A_Temp "\oh-test-region-live.txt", "UTF-8")
+    ExitApp(2)
 }
 wa := MonitorWorkArea(portrait)
 w := wa.right - wa.left, h := wa.bottom - wa.top
@@ -104,8 +106,11 @@ for o in occ
 regions := FreeRegions(GridCells(grid, wa), occ, GridAllowsMerge(grid, wa))
 if (!regions.Length) {
     ; the screen is full right now (other apps are on it) — the split
-    ; path takes over and there is no free region to check
+    ; path takes over and there is no free region to check. Report it as
+    ; a skip (exit 2), not a pass: nothing was proven about regions.
     Say("SKIP the screen has no free space right now")
+    fail += 0
+    skipped := true
 } else {
     want := regions[1]
     desired := MoveToMonitor(w4, portrait)
@@ -134,5 +139,8 @@ Check(mon = portrait, "a spawned window stays on the screen of the app's other w
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-region-live.txt", "UTF-8")
 for g in guis
-    g.Close()
-ExitApp
+    try g.Destroy()
+; Exit codes: 0 = all checks passed, 1 = a check failed, 2 = skipped
+; (no free region to test against). A bare ExitApp here always exited 0,
+; so a failing spawn check reported success to any caller.
+ExitApp(skipped ? 2 : (fail ? 1 : 0))

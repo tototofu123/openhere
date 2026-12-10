@@ -96,7 +96,7 @@ RegisterClass(className) {
     NumPut("Ptr", StrPtr(className), wc, 64)
     if !DllCall("RegisterClassW", "ptr", wc, "ptr") {
         FileAppend("SKIP could not register the test window class " className "`n", A_Temp "\oh-test-drag-live.txt")
-        ExitApp 0
+        ExitApp(2)
     }
 }
 
@@ -117,7 +117,7 @@ hostHwnd := MakeWindow(clsMin, "min-size host", rowL, rowT, 1200, 837)
 mateHwnd := MakeWindow(clsFlex, "flexible mate", rowL, rowT, 1200, 837)
 if !hostHwnd || !mateHwnd {
     FileAppend("SKIP could not create the test windows`n", A_Temp "\oh-test-drag-live.txt")
-    ExitApp 0
+    ExitApp(2)
 }
 gMinFor[hostHwnd] := true
 DllCall("ShowWindow", "ptr", hostHwnd, "int", SW_SHOW, "int")

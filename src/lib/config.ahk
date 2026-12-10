@@ -34,6 +34,12 @@ WriteDefaultConfig(path) {
     "; hotkeys (AHK syntax): ^ = Ctrl, ! = Alt, + = Shift",
     "; group mode: press once, click windows, press again to confirm",
     "hotkey=^!g",
+    "; snap the active window into the next free slot",
+    "snap_hotkey=^!s",
+    "; tidy all windows on the cursor's monitor",
+    "tidy_hotkey=^!t",
+    "; refresh the active window's taskbar button",
+    "taskbar_hotkey=^!b",
     "; enable/disable the whole app",
     "enabled_hotkey=^!o",
     "; group tab bar: always = visible while the group exists (recommended)",
@@ -82,18 +88,32 @@ WriteDefaultConfig(path) {
 }
 
 
+; IniRead's default only applies when the key is ABSENT. A present-but-empty
+; value (hotkey=) comes back as "" and then breaks Hotkey registration with
+; a misleading log. Treat "" as unset and fall back to the default.
+IniReadOr(path, section, key, def) {
+    v := IniRead(path, section, key, def)
+    return (v = "") ? def : v
+}
+
+
 LoadConfig() {
     global
     path := ConfigPath()
-    if !FileExist(path)
-        WriteDefaultConfig(path)
+    if !FileExist(path) {
+        ; A read-only install folder must not abort startup before the
+        ; tray/hooks exist. Fall back to in-memory defaults.
+        try WriteDefaultConfig(path)
+        catch Error as err
+            OutputDebug("OpenHere: cannot write default config: " err.Message "`n")
+    }
 
-    gEnabled := IniRead(path, "general", "enabled", "1") = "1"
-    gPlacement := IniRead(path, "general", "placement", "snap")
-    gDebug := IniRead(path, "debug", "log", "0") = "1"
+    gEnabled := IniReadOr(path, "general", "enabled", "1") = "1"
+    gPlacement := IniReadOr(path, "general", "placement", "snap")
+    gDebug := IniReadOr(path, "debug", "log", "0") = "1"
     gLogPath := A_ScriptDir "\openhere.log"
-    gGroupHotkey := IniRead(path, "grouping", "hotkey", "^!g")
-    gEnabledHotkey := IniRead(path, "grouping", "enabled_hotkey", "^!o")
+    gGroupHotkey := IniReadOr(path, "grouping", "hotkey", "^!g")
+    gEnabledHotkey := IniReadOr(path, "grouping", "enabled_hotkey", "^!o")
     gMediaProcs := Map()
     for mp in StrSplit(IniRead(path, "media", "processes", ""), ",", " \t") {
         mp := StrLower(Trim(mp))
@@ -103,14 +123,14 @@ LoadConfig() {
     for mp in ["vlc.exe", "mpv.exe", "potplayermini64.exe", "potplayermini.exe",
                "wmplayer.exe", "mpc-hc64.exe", "mpc-hc.exe", "spotify.exe", "itunes.exe"]
         gMediaProcs[mp] := true
-    gSnapHotkey := IniRead(path, "grouping", "snap_hotkey", "^!s")
-    gTidyHotkey := IniRead(path, "grouping", "tidy_hotkey", "^!t")
-    gTaskbarHotkey := IniRead(path, "grouping", "taskbar_hotkey", "^!b")
-    gGroupStyle := IniRead(path, "grouping", "mode", "overlap")
-    gBarVisibility := IniRead(path, "grouping", "bar_visibility", "always")
-    gActivateOnMove := IniRead(path, "general", "activate_on_move", "1") = "1"
-    gRunAtStartup := IniRead(path, "general", "run_at_startup", "1") = "1"
-    gAgentQuiet := IniRead(path, "agent", "quiet", "1") = "1"
+    gSnapHotkey := IniReadOr(path, "grouping", "snap_hotkey", "^!s")
+    gTidyHotkey := IniReadOr(path, "grouping", "tidy_hotkey", "^!t")
+    gTaskbarHotkey := IniReadOr(path, "grouping", "taskbar_hotkey", "^!b")
+    gGroupStyle := IniReadOr(path, "grouping", "mode", "overlap")
+    gBarVisibility := IniReadOr(path, "grouping", "bar_visibility", "always")
+    gActivateOnMove := IniReadOr(path, "general", "activate_on_move", "1") = "1"
+    gRunAtStartup := IniReadOr(path, "general", "run_at_startup", "1") = "1"
+    gAgentQuiet := IniReadOr(path, "agent", "quiet", "1") = "1"
     gAgentProcs := []
     for p in StrSplit(IniRead(path, "agent", "procs", ""), ",", " \t") {
         p := StrLower(Trim(p))
@@ -150,6 +170,7 @@ LoadConfig() {
     ; parse [rules] from the file directly: IniRead cannot return a
     ; whole section in v2, and per-app rules are the escape hatch
     inRules := false
+    if FileExist(path) {
     Loop Read, path {
         line := Trim(A_LoopReadLine)
         if (line = "")
@@ -163,10 +184,11 @@ LoadConfig() {
         eq := InStr(line, "=")
         if !eq
             continue
-        name := StrLower(RTrim(SubStr(line, 1, eq - 1)))
-        rule := LTrim(SubStr(line, eq + 1))
+        name := StrLower(Trim(SubStr(line, 1, eq - 1)))
+        rule := Trim(SubStr(line, eq + 1))
         if (name != "")
             gRules[name] := rule
+    }
     }
     if gDebug
         Log("config loaded: enabled=" gEnabled " rules=" gRules.Count)

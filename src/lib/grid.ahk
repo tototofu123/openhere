@@ -194,23 +194,76 @@ FreeRegions(cells, occ, allowMerge := true) {
             continue
         c0 := cell.ci, c1 := cell.ci, r0 := cell.ri, r1 := cell.ri
         if allowMerge {
-            ; grow the rectangle as long as every cell it would add is free
+            ; Grow the rectangle as long as every cell it would add is
+            ; free and not already claimed by an earlier region. Checking
+            ; only the corners is not enough: a 3-wide rectangle growing
+            ; downward must test its middle cell too, or it would swallow
+            ; an occupied centre cell and place the newcomer on top of
+            ; the window that already owns it.
             changed := true
             while changed {
                 changed := false
-                while free.Has((c1 + 1) "," r0) && free.Has((c1 + 1) "," r1) {
+                loop {
+                    ok := true
+                    ri := r0
+                    while (ri <= r1) {
+                        k := (c1 + 1) "," ri
+                        if (!free.Has(k) || taken.Has(k)) {
+                            ok := false
+                            break
+                        }
+                        ri += 1
+                    }
+                    if !ok
+                        break
                     c1 += 1
                     changed := true
                 }
-                while free.Has((c0 - 1) "," r0) && free.Has((c0 - 1) "," r1) {
+                loop {
+                    ok := true
+                    ri := r0
+                    while (ri <= r1) {
+                        k := (c0 - 1) "," ri
+                        if (!free.Has(k) || taken.Has(k)) {
+                            ok := false
+                            break
+                        }
+                        ri += 1
+                    }
+                    if !ok
+                        break
                     c0 -= 1
                     changed := true
                 }
-                while free.Has(c0 "," (r1 + 1)) && free.Has(c1 "," (r1 + 1)) {
+                loop {
+                    ok := true
+                    ci := c0
+                    while (ci <= c1) {
+                        k := ci "," (r1 + 1)
+                        if (!free.Has(k) || taken.Has(k)) {
+                            ok := false
+                            break
+                        }
+                        ci += 1
+                    }
+                    if !ok
+                        break
                     r1 += 1
                     changed := true
                 }
-                while free.Has(c0 "," (r0 - 1)) && free.Has(c1 "," (r0 - 1)) {
+                loop {
+                    ok := true
+                    ci := c0
+                    while (ci <= c1) {
+                        k := ci "," (r0 - 1)
+                        if (!free.Has(k) || taken.Has(k)) {
+                            ok := false
+                            break
+                        }
+                        ci += 1
+                    }
+                    if !ok
+                        break
                     r0 -= 1
                     changed := true
                 }
@@ -289,14 +342,21 @@ CollectOccupied(targetMon, excludeHwnd, wa) {
 
 CellOccupied(cell, occ) {
     cellArea := (cell.r - cell.l) * (cell.b - cell.t)
+    if (cellArea <= 0)
+        return false
     for w in occ {
-        if (w.HasOwnProp("solid") && !w.solid)
-            continue
         ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
         orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
         if (orr > ol && ob > ot) {
             cover := (orr - ol) * (ob - ot) / cellArea
-            if (cover >= 0.4)
+            ; A "solid" window owns a cell at 40% cover. A small floating
+            ; widget is ignored for grid purposes, but if it fills most
+            ; of one cell (0.75+) the cell is still not free — otherwise
+            ; the newcomer lands exactly on top of it. Solidity is
+            ; relative to the monitor, so on a 3x3 rung a 9% window can
+            ; be non-solid yet own its whole cell.
+            threshold := (w.HasOwnProp("solid") && !w.solid) ? 0.75 : 0.4
+            if (cover >= threshold)
                 return true
         }
     }
@@ -315,15 +375,27 @@ RectsOverlap(a, b, margin := 8) {
 ; the window we split first. Browsers are only split by browsers; other
 ; apps never take a browser's space — that rule always wins over position.
 FindSplitTarget(occ, isBrowser, wa) {
-    global gSplitAt
+    global gSplitAt, gUserShape
     minArea := 0.08 * (wa.right - wa.left) * (wa.bottom - wa.top)
+    waArea := (wa.right - wa.left) * (wa.bottom - wa.top)
     landscape := (wa.right - wa.left >= wa.bottom - wa.top)
     eligible(w) {
         if (!isBrowser && w.isBrowser)              ; other apps never split a browser
             return false
         if (w.hwnd = WinExist("A"))
             return false
+        ; A window the user sized by hand is theirs: splitting it back
+        ; is the "keeps readjusting my window" complaint.
+        if (gUserShape.Has(w.hwnd))
+            return false
         if (gSplitAt.Has(w.hwnd) && A_TickCount - gSplitAt[w.hwnd] < 30000)
+            return false
+        ; A maximized or fullscreen window cannot be shrunk to half a
+        ; cell: SetWindowPos on it is ignored and the newcomer would be
+        ; squeezed into a strip under the maximized window.
+        if ((w.r - w.l) * (w.b - w.t) >= 0.95 * waArea)
+            return false
+        if (DllCall("IsWindow", "ptr", w.hwnd, "int") && WinGetMinMax(w.hwnd) = 1)
             return false
         return (w.r - w.l) * (w.b - w.t) >= minArea
     }
@@ -345,12 +417,16 @@ FindSplitTarget(occ, isBrowser, wa) {
             best := w
     }
     if (isBrowser && best && !best.isBrowser) {
-        ; prefer a browser as the split partner, but accept a non-browser if
-        ; there is no browser on this monitor
+        ; Prefer a browser as the split partner, but accept a non-browser
+        ; if there is no browser on this monitor. Pick the browser by the
+        ; same left/top-then-least-recently-used rule, not by list order.
+        bestBrowser := 0
         for w in occ {
-            if (w.isBrowser && eligible(w))
-                return w
+            if (w.isBrowser && eligible(w) && better(w, bestBrowser))
+                bestBrowser := w
         }
+        if (bestBrowser)
+            return bestBrowser
     }
     return best
 }
@@ -406,8 +482,12 @@ FindSmallSpot(wa, obstacles) {
 ; and yanking it back is the "readjusting" the user complains about.
 ; The window the user is working in is never touched.
 TidyMayMove(hwnd, onlyPlaced) {
-    global gPlaced
+    global gPlaced, gUserShape
     if (onlyPlaced && !gPlaced.Has(hwnd))
+        return false
+    ; A window the user resized by hand keeps their size: tidying it back
+    ; into its slot is the "keeps readjusting" complaint.
+    if (gUserShape.Has(hwnd))
         return false
     if (hwnd = WinExist("A"))
         return false

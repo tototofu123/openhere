@@ -29,7 +29,9 @@ TrackPlacement(hwnd, mon, desired) {
     global gMaxState
     if !DllCall("IsWindow", "ptr", hwnd)
         return
-    gMaxState[hwnd] := {mm: WinGetMinMax(hwnd),
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+    gMaxState[hwnd] := {pid: pid, mm: WinGetMinMax(hwnd),
                         full: WindowCoversMonitor(hwnd, mon),
                         mon: mon,
                         desired: IsObject(desired)
@@ -40,10 +42,20 @@ TrackPlacement(hwnd, mon, desired) {
 
 RestoreWatch() {
     global gMaxState, gRestoreGuard, gEnabled
-    if (!gEnabled || gMaxState.Count = 0)
+    if (gMaxState.Count = 0)
         return
     for hwnd, st in gMaxState.Clone() {
-        if !DllCall("IsWindow", "ptr", hwnd) {
+        ; Prune dead and recycled handles even while paused: otherwise
+        ; entries pile up and a stale st.mm fires a spurious re-placement
+        ; the moment OpenHere is re-enabled.
+        dead := !DllCall("IsWindow", "ptr", hwnd, "int")
+        if (!dead && st.HasOwnProp("pid") && st.pid) {
+            pid := 0
+            DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+            if (pid && pid != st.pid)
+                dead := true
+        }
+        if dead {
             ; gRestoreGuard only has entries for windows OpenHere itself
             ; restored, so deleting blindly throws on every other window.
             if gMaxState.Has(hwnd)
@@ -52,6 +64,8 @@ RestoreWatch() {
                 gRestoreGuard.Delete(hwnd)
             continue
         }
+        if !gEnabled
+            continue
         mm := WinGetMinMax(hwnd)
         full := WindowCoversMonitor(hwnd, st.mon)
         restored := ((st.mm = 1 && mm = 0) || (st.full && !full && mm = 0))
@@ -59,9 +73,21 @@ RestoreWatch() {
         st.full := full
         if !restored
             continue
-        if (gRestoreGuard.Has(hwnd) && A_TickCount - gRestoreGuard[hwnd] < 2500)
+        if (gRestoreGuard.Has(hwnd) && A_TickCount - gRestoreGuard[hwnd] < 2500) {
+            ; Consume the guard: it just suppressed our own restore, and
+            ; leaving it set would also swallow a genuine quick user
+            ; restore inside the same window.
+            gRestoreGuard.Delete(hwnd)
             continue
-        QueueDeferred(hwnd, "restore", st.mon, 0, "", 350)
+        }
+        ; The window may have been moved to another monitor since it was
+        ; tracked (Win+Shift+arrow). Re-derive the monitor instead of
+        ; yanking it back to the stale one.
+        curMon := MonitorFromHwnd(hwnd)
+        if curMon {
+            st.mon := curMon
+            QueueDeferred(hwnd, "restore", curMon, 0, "", 350)
+        }
     }
 }
 
@@ -75,6 +101,11 @@ RePlaceRestored(hwnd, mon) {
     ; An app that arranges itself stays where the app put it.
     if IsSelfManagingProc(WinGetProcessName(hwnd))
         return
+    ; The queued monitor may be stale (the user moved the window after
+    ; maximizing). Derive it fresh so the window is re-placed where it is.
+    curMon := MonitorFromHwnd(hwnd)
+    if curMon
+        mon := curMon
     wa := MonitorWorkArea(mon)
     if MonitorProtected(mon, hwnd)
         return

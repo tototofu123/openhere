@@ -158,6 +158,12 @@ WriteDefaultConfig(path) {
     "; hotkeys (AHK syntax): ^ = Ctrl, ! = Alt, + = Shift",
     "; group mode: press once, click windows, press again to confirm",
     "hotkey=^!g",
+    "; snap the active window into the next free slot",
+    "snap_hotkey=^!s",
+    "; tidy all windows on the cursor's monitor",
+    "tidy_hotkey=^!t",
+    "; refresh the active window's taskbar button",
+    "taskbar_hotkey=^!b",
     "; enable/disable the whole app",
     "enabled_hotkey=^!o",
     "; group tab bar: always = visible while the group exists (recommended)",
@@ -206,18 +212,32 @@ WriteDefaultConfig(path) {
 }
 
 
+; IniRead's default only applies when the key is ABSENT. A present-but-empty
+; value (hotkey=) comes back as "" and then breaks Hotkey registration with
+; a misleading log. Treat "" as unset and fall back to the default.
+IniReadOr(path, section, key, def) {
+    v := IniRead(path, section, key, def)
+    return (v = "") ? def : v
+}
+
+
 LoadConfig() {
     global
     path := ConfigPath()
-    if !FileExist(path)
-        WriteDefaultConfig(path)
+    if !FileExist(path) {
+        ; A read-only install folder must not abort startup before the
+        ; tray/hooks exist. Fall back to in-memory defaults.
+        try WriteDefaultConfig(path)
+        catch Error as err
+            OutputDebug("OpenHere: cannot write default config: " err.Message "`n")
+    }
 
-    gEnabled := IniRead(path, "general", "enabled", "1") = "1"
-    gPlacement := IniRead(path, "general", "placement", "snap")
-    gDebug := IniRead(path, "debug", "log", "0") = "1"
+    gEnabled := IniReadOr(path, "general", "enabled", "1") = "1"
+    gPlacement := IniReadOr(path, "general", "placement", "snap")
+    gDebug := IniReadOr(path, "debug", "log", "0") = "1"
     gLogPath := A_ScriptDir "\openhere.log"
-    gGroupHotkey := IniRead(path, "grouping", "hotkey", "^!g")
-    gEnabledHotkey := IniRead(path, "grouping", "enabled_hotkey", "^!o")
+    gGroupHotkey := IniReadOr(path, "grouping", "hotkey", "^!g")
+    gEnabledHotkey := IniReadOr(path, "grouping", "enabled_hotkey", "^!o")
     gMediaProcs := Map()
     for mp in StrSplit(IniRead(path, "media", "processes", ""), ",", " \t") {
         mp := StrLower(Trim(mp))
@@ -227,14 +247,14 @@ LoadConfig() {
     for mp in ["vlc.exe", "mpv.exe", "potplayermini64.exe", "potplayermini.exe",
                "wmplayer.exe", "mpc-hc64.exe", "mpc-hc.exe", "spotify.exe", "itunes.exe"]
         gMediaProcs[mp] := true
-    gSnapHotkey := IniRead(path, "grouping", "snap_hotkey", "^!s")
-    gTidyHotkey := IniRead(path, "grouping", "tidy_hotkey", "^!t")
-    gTaskbarHotkey := IniRead(path, "grouping", "taskbar_hotkey", "^!b")
-    gGroupStyle := IniRead(path, "grouping", "mode", "overlap")
-    gBarVisibility := IniRead(path, "grouping", "bar_visibility", "always")
-    gActivateOnMove := IniRead(path, "general", "activate_on_move", "1") = "1"
-    gRunAtStartup := IniRead(path, "general", "run_at_startup", "1") = "1"
-    gAgentQuiet := IniRead(path, "agent", "quiet", "1") = "1"
+    gSnapHotkey := IniReadOr(path, "grouping", "snap_hotkey", "^!s")
+    gTidyHotkey := IniReadOr(path, "grouping", "tidy_hotkey", "^!t")
+    gTaskbarHotkey := IniReadOr(path, "grouping", "taskbar_hotkey", "^!b")
+    gGroupStyle := IniReadOr(path, "grouping", "mode", "overlap")
+    gBarVisibility := IniReadOr(path, "grouping", "bar_visibility", "always")
+    gActivateOnMove := IniReadOr(path, "general", "activate_on_move", "1") = "1"
+    gRunAtStartup := IniReadOr(path, "general", "run_at_startup", "1") = "1"
+    gAgentQuiet := IniReadOr(path, "agent", "quiet", "1") = "1"
     gAgentProcs := []
     for p in StrSplit(IniRead(path, "agent", "procs", ""), ",", " \t") {
         p := StrLower(Trim(p))
@@ -274,6 +294,7 @@ LoadConfig() {
     ; parse [rules] from the file directly: IniRead cannot return a
     ; whole section in v2, and per-app rules are the escape hatch
     inRules := false
+    if FileExist(path) {
     Loop Read, path {
         line := Trim(A_LoopReadLine)
         if (line = "")
@@ -287,10 +308,11 @@ LoadConfig() {
         eq := InStr(line, "=")
         if !eq
             continue
-        name := StrLower(RTrim(SubStr(line, 1, eq - 1)))
-        rule := LTrim(SubStr(line, eq + 1))
+        name := StrLower(Trim(SubStr(line, 1, eq - 1)))
+        rule := Trim(SubStr(line, eq + 1))
         if (name != "")
             gRules[name] := rule
+    }
     }
     if gDebug
         Log("config loaded: enabled=" gEnabled " rules=" gRules.Count)
@@ -687,23 +709,76 @@ FreeRegions(cells, occ, allowMerge := true) {
             continue
         c0 := cell.ci, c1 := cell.ci, r0 := cell.ri, r1 := cell.ri
         if allowMerge {
-            ; grow the rectangle as long as every cell it would add is free
+            ; Grow the rectangle as long as every cell it would add is
+            ; free and not already claimed by an earlier region. Checking
+            ; only the corners is not enough: a 3-wide rectangle growing
+            ; downward must test its middle cell too, or it would swallow
+            ; an occupied centre cell and place the newcomer on top of
+            ; the window that already owns it.
             changed := true
             while changed {
                 changed := false
-                while free.Has((c1 + 1) "," r0) && free.Has((c1 + 1) "," r1) {
+                loop {
+                    ok := true
+                    ri := r0
+                    while (ri <= r1) {
+                        k := (c1 + 1) "," ri
+                        if (!free.Has(k) || taken.Has(k)) {
+                            ok := false
+                            break
+                        }
+                        ri += 1
+                    }
+                    if !ok
+                        break
                     c1 += 1
                     changed := true
                 }
-                while free.Has((c0 - 1) "," r0) && free.Has((c0 - 1) "," r1) {
+                loop {
+                    ok := true
+                    ri := r0
+                    while (ri <= r1) {
+                        k := (c0 - 1) "," ri
+                        if (!free.Has(k) || taken.Has(k)) {
+                            ok := false
+                            break
+                        }
+                        ri += 1
+                    }
+                    if !ok
+                        break
                     c0 -= 1
                     changed := true
                 }
-                while free.Has(c0 "," (r1 + 1)) && free.Has(c1 "," (r1 + 1)) {
+                loop {
+                    ok := true
+                    ci := c0
+                    while (ci <= c1) {
+                        k := ci "," (r1 + 1)
+                        if (!free.Has(k) || taken.Has(k)) {
+                            ok := false
+                            break
+                        }
+                        ci += 1
+                    }
+                    if !ok
+                        break
                     r1 += 1
                     changed := true
                 }
-                while free.Has(c0 "," (r0 - 1)) && free.Has(c1 "," (r0 - 1)) {
+                loop {
+                    ok := true
+                    ci := c0
+                    while (ci <= c1) {
+                        k := ci "," (r0 - 1)
+                        if (!free.Has(k) || taken.Has(k)) {
+                            ok := false
+                            break
+                        }
+                        ci += 1
+                    }
+                    if !ok
+                        break
                     r0 -= 1
                     changed := true
                 }
@@ -782,14 +857,21 @@ CollectOccupied(targetMon, excludeHwnd, wa) {
 
 CellOccupied(cell, occ) {
     cellArea := (cell.r - cell.l) * (cell.b - cell.t)
+    if (cellArea <= 0)
+        return false
     for w in occ {
-        if (w.HasOwnProp("solid") && !w.solid)
-            continue
         ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
         orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
         if (orr > ol && ob > ot) {
             cover := (orr - ol) * (ob - ot) / cellArea
-            if (cover >= 0.4)
+            ; A "solid" window owns a cell at 40% cover. A small floating
+            ; widget is ignored for grid purposes, but if it fills most
+            ; of one cell (0.75+) the cell is still not free — otherwise
+            ; the newcomer lands exactly on top of it. Solidity is
+            ; relative to the monitor, so on a 3x3 rung a 9% window can
+            ; be non-solid yet own its whole cell.
+            threshold := (w.HasOwnProp("solid") && !w.solid) ? 0.75 : 0.4
+            if (cover >= threshold)
                 return true
         }
     }
@@ -808,15 +890,27 @@ RectsOverlap(a, b, margin := 8) {
 ; the window we split first. Browsers are only split by browsers; other
 ; apps never take a browser's space — that rule always wins over position.
 FindSplitTarget(occ, isBrowser, wa) {
-    global gSplitAt
+    global gSplitAt, gUserShape
     minArea := 0.08 * (wa.right - wa.left) * (wa.bottom - wa.top)
+    waArea := (wa.right - wa.left) * (wa.bottom - wa.top)
     landscape := (wa.right - wa.left >= wa.bottom - wa.top)
     eligible(w) {
         if (!isBrowser && w.isBrowser)              ; other apps never split a browser
             return false
         if (w.hwnd = WinExist("A"))
             return false
+        ; A window the user sized by hand is theirs: splitting it back
+        ; is the "keeps readjusting my window" complaint.
+        if (gUserShape.Has(w.hwnd))
+            return false
         if (gSplitAt.Has(w.hwnd) && A_TickCount - gSplitAt[w.hwnd] < 30000)
+            return false
+        ; A maximized or fullscreen window cannot be shrunk to half a
+        ; cell: SetWindowPos on it is ignored and the newcomer would be
+        ; squeezed into a strip under the maximized window.
+        if ((w.r - w.l) * (w.b - w.t) >= 0.95 * waArea)
+            return false
+        if (DllCall("IsWindow", "ptr", w.hwnd, "int") && WinGetMinMax(w.hwnd) = 1)
             return false
         return (w.r - w.l) * (w.b - w.t) >= minArea
     }
@@ -838,12 +932,16 @@ FindSplitTarget(occ, isBrowser, wa) {
             best := w
     }
     if (isBrowser && best && !best.isBrowser) {
-        ; prefer a browser as the split partner, but accept a non-browser if
-        ; there is no browser on this monitor
+        ; Prefer a browser as the split partner, but accept a non-browser
+        ; if there is no browser on this monitor. Pick the browser by the
+        ; same left/top-then-least-recently-used rule, not by list order.
+        bestBrowser := 0
         for w in occ {
-            if (w.isBrowser && eligible(w))
-                return w
+            if (w.isBrowser && eligible(w) && better(w, bestBrowser))
+                bestBrowser := w
         }
+        if (bestBrowser)
+            return bestBrowser
     }
     return best
 }
@@ -899,8 +997,12 @@ FindSmallSpot(wa, obstacles) {
 ; and yanking it back is the "readjusting" the user complains about.
 ; The window the user is working in is never touched.
 TidyMayMove(hwnd, onlyPlaced) {
-    global gPlaced
+    global gPlaced, gUserShape
     if (onlyPlaced && !gPlaced.Has(hwnd))
+        return false
+    ; A window the user resized by hand keeps their size: tidying it back
+    ; into its slot is the "keeps readjusting" complaint.
+    if (gUserShape.Has(hwnd))
         return false
     if (hwnd = WinExist("A"))
         return false
@@ -1206,7 +1308,9 @@ PollAgentCommands() {
                     continue
                 if !InStr(StrLower(WinGetTitle(h)), StrLower(arg))
                     continue
-                DllCall("SetWindowPos", "ptr", h, "ptr", (cmd = "bottom") ? 1 : 0,
+                ; HWND_BOTTOM=1, HWND_TOP=-1. Passing 0 here made the
+                ; window permanently TOPMOST instead of merely on top.
+                DllCall("SetWindowPos", "ptr", h, "ptr", (cmd = "bottom") ? 1 : -1,
                         "int", 0, "int", 0, "int", 0, "int", 0,
                         "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
             }
@@ -1336,17 +1440,18 @@ AlreadyPlaced(hwnd) {
 
 
 PrunePlaced() {
-    global gPlaced, gUserShape
-    if (gPlaced.Count = 0)
-        return
+    global gPlaced, gUserShape, gSplitAt
     for hwnd in gPlaced.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gPlaced.Delete(hwnd)
-    if (gUserShape.Count = 0)
-        return
     for hwnd in gUserShape.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gUserShape.Delete(hwnd)
+    ; gSplitAt was never pruned: its entries grew without bound and a
+    ; recycled handle inherited a dead window's split cooldown.
+    for hwnd in gSplitAt.Clone()
+        if !DllCall("IsWindow", "ptr", hwnd)
+            gSplitAt.Delete(hwnd)
 }
 
 
@@ -1442,7 +1547,12 @@ MonitorProtected(mon, excludeHwnd) {
     DllCall("GetMonitorInfoW", "ptr", mon, "ptr", mi, "ptr")
     l := NumGet(mi, 4, "Int"), t := NumGet(mi, 8, "Int")
     r := NumGet(mi, 12, "Int"), b := NumGet(mi, 16, "Int")
-    fullArea := (r - l) * (b - t)
+    ; Measure cover against the work area, not the full rect: a maximized
+    ; window covers the work area exactly but only ~92% of the full rect
+    ; when the taskbar is thick, which missed the 95% test entirely.
+    wa := MonitorWorkArea(mon)
+    fullArea := (wa.right - wa.left) * (wa.bottom - wa.top)
+    l := wa.left, t := wa.top, r := wa.right, b := wa.bottom
 
     for hwnd in WinGetList() {
         if (hwnd = excludeHwnd)
@@ -1715,9 +1825,20 @@ ScheduleReassert(hwnd, targetMon, attempt, desired, checks := 3) {
 ; SetTimer closures proved unreliable when created inside hook callbacks
 QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 400, checks := 0) {
     global gPending
-    for item in gPending
-        if (item.hwnd = hwnd && item.kind = kind)
+    for item in gPending {
+        if (item.hwnd = hwnd && item.kind = kind) {
+            ; Already queued: refresh the parameters instead of dropping
+            ; the new attempt/delay. Silently discarding them froze
+            ; whichever retry chain landed first and could exhaust it.
+            item.mon := targetMon
+            item.attempt := attempt
+            item.desired := desired
+            item.delay := delay
+            item.checks := checks
+            item.at := A_TickCount
             return
+        }
+    }
     gPending.Push({hwnd: hwnd, kind: kind, at: A_TickCount, delay: delay,
                    mon: targetMon, attempt: attempt, desired: desired,
                    checks: checks})
@@ -1745,6 +1866,11 @@ HoldBlockedReason(hwnd, desired, mm := -99, mouseDown := -1) {
             return ""
         mm := WinGetMinMax(hwnd)
     }
+    ; A minimized window's rect never matches its slot, and moving it is
+    ; pointless: skip the check instead of burning a re-assert attempt on
+    ; it (and SetWindowPos-ing a minimized window).
+    if (mm = -1)
+        return "minimized"
     if (desired != "") {
         ; The window sits in a slot, but the user (or the app) maximized
         ; it. Un-maximizing it here is the "it keeps going back to half
@@ -1944,16 +2070,24 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         Log("target monitor protected — moving " hwnd " to viewport " Hex(targetMon) " without tiling")
         wa := MonitorWorkArea(targetMon)
         waW := wa.right - wa.left, waH := wa.bottom - wa.top
-        wasMax := (WinGetMinMax(hwnd) = 1)
-        if wasMax
+        ; Do NOT re-maximize a newborn that arrived maximized: this
+        ; monitor is protected precisely because something already covers
+        ; it. Re-maximizing buried that fullscreen window instead.
+        if (WinGetMinMax(hwnd) = 1)
             WinRestoreGuarded(hwnd)
         rc := VisibleRect(hwnd)
         winW := rc.right - rc.left, winH := rc.bottom - rc.top
         x := wa.left + (waW - winW) // 2
         y := wa.top + (waH - winH) // 2
+        if (winW < waW)
+            x := Max(wa.left, Min(x, wa.right - winW))
+        else
+            x := wa.left
+        if (winH < waH)
+            y := Max(wa.top, Min(y, wa.bottom - winH))
+        else
+            y := wa.top
         SetWindowPosRect(hwnd, x, y, winW, winH, false)
-        if wasMax
-            DllCall("ShowWindow", "ptr", hwnd, "int", SW_MAXIMIZE, "int")
         TrackPlacement(hwnd, targetMon, "")
         MarkPlaced(hwnd, targetMon, "")
         ; Without foregrounding, Windows leaves the taskbar button on the
@@ -2064,10 +2198,22 @@ OnWinShow(hHook, event, hwnd, idObject, idChild, eventThread, eventTime) {
 
 Watchdog() {
     global gPending, gLastActive, gDragActive
-    MaintainGroups()
-    PollAgentCommands()
-    RestoreWatch()
-    PrunePlaced()
+    try MaintainGroups()
+    catch Error as err {
+        Log("MaintainGroups failed: " err.Message " in " err.What)
+    }
+    try PollAgentCommands()
+    catch Error as err {
+        Log("PollAgentCommands failed: " err.Message " in " err.What)
+    }
+    try RestoreWatch()
+    catch Error as err {
+        Log("RestoreWatch failed: " err.Message " in " err.What)
+    }
+    try PrunePlaced()
+    catch Error as err {
+        Log("PrunePlaced failed: " err.Message " in " err.What)
+    }
     fg := WinExist("A")
     if (fg && fg != A_ScriptHwnd)
         gLastActive[fg] := A_TickCount
@@ -2098,18 +2244,26 @@ Watchdog() {
     }
     gPending := remaining
     for item in due {
-        if (item.kind = "retry") {
-            HandleWindow(item.hwnd, true, false, item.attempt)
-        } else if (item.kind = "restore") {
-            RePlaceRestored(item.hwnd, item.mon)
-        } else if (item.kind = "tidy") {
-            TidyGrid(item.mon, true)
-        } else if (item.kind = "hotkeys") {
-            RegisterHotkeys(item.attempt)
-        } else if (item.kind = "activate") {
-            ActivateForTaskbar(item.hwnd)
-        } else {
-            Reassert(item.hwnd, item.mon, item.attempt, item.desired, item.checks)
+        ; One throwing item (a window that closed mid-loop, a dead handle
+        ; in WinGetProcessName) must not abort the rest of this tick's due
+        ; list — those items are already removed from the queue.
+        try {
+            if (item.kind = "retry") {
+                HandleWindow(item.hwnd, true, false, item.attempt)
+            } else if (item.kind = "restore") {
+                RePlaceRestored(item.hwnd, item.mon)
+            } else if (item.kind = "tidy") {
+                TidyGrid(item.mon, true)
+            } else if (item.kind = "hotkeys") {
+                RegisterHotkeys(item.attempt)
+            } else if (item.kind = "activate") {
+                ActivateForTaskbar(item.hwnd)
+            } else {
+                Reassert(item.hwnd, item.mon, item.attempt, item.desired, item.checks)
+            }
+        } catch Error as err {
+            Log("watchdog item " item.kind " for " item.hwnd " failed: "
+                err.Message " in " err.What)
         }
     }
 }
@@ -2146,7 +2300,9 @@ TrackPlacement(hwnd, mon, desired) {
     global gMaxState
     if !DllCall("IsWindow", "ptr", hwnd)
         return
-    gMaxState[hwnd] := {mm: WinGetMinMax(hwnd),
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+    gMaxState[hwnd] := {pid: pid, mm: WinGetMinMax(hwnd),
                         full: WindowCoversMonitor(hwnd, mon),
                         mon: mon,
                         desired: IsObject(desired)
@@ -2157,10 +2313,20 @@ TrackPlacement(hwnd, mon, desired) {
 
 RestoreWatch() {
     global gMaxState, gRestoreGuard, gEnabled
-    if (!gEnabled || gMaxState.Count = 0)
+    if (gMaxState.Count = 0)
         return
     for hwnd, st in gMaxState.Clone() {
-        if !DllCall("IsWindow", "ptr", hwnd) {
+        ; Prune dead and recycled handles even while paused: otherwise
+        ; entries pile up and a stale st.mm fires a spurious re-placement
+        ; the moment OpenHere is re-enabled.
+        dead := !DllCall("IsWindow", "ptr", hwnd, "int")
+        if (!dead && st.HasOwnProp("pid") && st.pid) {
+            pid := 0
+            DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+            if (pid && pid != st.pid)
+                dead := true
+        }
+        if dead {
             ; gRestoreGuard only has entries for windows OpenHere itself
             ; restored, so deleting blindly throws on every other window.
             if gMaxState.Has(hwnd)
@@ -2169,6 +2335,8 @@ RestoreWatch() {
                 gRestoreGuard.Delete(hwnd)
             continue
         }
+        if !gEnabled
+            continue
         mm := WinGetMinMax(hwnd)
         full := WindowCoversMonitor(hwnd, st.mon)
         restored := ((st.mm = 1 && mm = 0) || (st.full && !full && mm = 0))
@@ -2176,9 +2344,21 @@ RestoreWatch() {
         st.full := full
         if !restored
             continue
-        if (gRestoreGuard.Has(hwnd) && A_TickCount - gRestoreGuard[hwnd] < 2500)
+        if (gRestoreGuard.Has(hwnd) && A_TickCount - gRestoreGuard[hwnd] < 2500) {
+            ; Consume the guard: it just suppressed our own restore, and
+            ; leaving it set would also swallow a genuine quick user
+            ; restore inside the same window.
+            gRestoreGuard.Delete(hwnd)
             continue
-        QueueDeferred(hwnd, "restore", st.mon, 0, "", 350)
+        }
+        ; The window may have been moved to another monitor since it was
+        ; tracked (Win+Shift+arrow). Re-derive the monitor instead of
+        ; yanking it back to the stale one.
+        curMon := MonitorFromHwnd(hwnd)
+        if curMon {
+            st.mon := curMon
+            QueueDeferred(hwnd, "restore", curMon, 0, "", 350)
+        }
     }
 }
 
@@ -2192,6 +2372,11 @@ RePlaceRestored(hwnd, mon) {
     ; An app that arranges itself stays where the app put it.
     if IsSelfManagingProc(WinGetProcessName(hwnd))
         return
+    ; The queued monitor may be stale (the user moved the window after
+    ; maximizing). Derive it fresh so the window is re-placed where it is.
+    curMon := MonitorFromHwnd(hwnd)
+    if curMon
+        mon := curMon
     wa := MonitorWorkArea(mon)
     if MonitorProtected(mon, hwnd)
         return
@@ -2242,7 +2427,15 @@ RePlaceRestored(hwnd, mon) {
 ; possible to refill a cell after another window was closed.
 ; ------------------------------------------------------------
 DragWatch() {
-    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect, gEnabled
+    ; Paused means paused: no snapping, no splitting, nothing. The master
+    ; toggle is checked on every other entry point; the drag path was the
+    ; one exception (a drop while paused still moved windows).
+    if !gEnabled {
+        if gDragHwnd
+            CancelDrag()
+        return
+    }
     if !GetKeyState("LButton", "P") {
         if gDragHwnd
             FinishDrag()
@@ -2342,7 +2535,9 @@ DragWatch() {
     }
     gDragCell := found
     gDragMon := mon
-    key := mon "-" found.l "-" found.t
+    ; The key must include the size: a target that keeps its top-left but
+    ; grows (half-cell split -> whole free region) has to re-render.
+    key := mon "-" found.l "-" found.t "-" found.r "-" found.b
     if (key != gDragLastCellKey) {
         gDragLastCellKey := key
         ShowDragOverlay(found)
@@ -2429,7 +2624,11 @@ HideDragOverlay() {
 
 
 FinishDrag() {
-    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragSplitHwnd, gDragSplitRect, gSplitAt, gMaxState
+    global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragSplitHwnd, gDragSplitRect, gSplitAt, gMaxState, gEnabled
+    if !gEnabled {
+        CancelDrag()
+        return
+    }
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
         hwnd := gDragHwnd
         cell := gDragCell
@@ -2456,9 +2655,12 @@ FinishDrag() {
             MarkPlaced(hwnd, gDragMon, cell)
             ; The owner gave up half its slot and the dropped window has
             ; just found its place. Hold both briefly, or an app that
-            ; restores its own size undoes the split right away.
-            ScheduleReassert(gDragSplitHwnd, gDragMon, 2, keep, 2)
-            ScheduleReassert(hwnd, gDragMon, 2, cell, 2)
+            ; restores its own size undoes the split right away. Apps that
+            ; arrange themselves (Task Manager) are never held, even here.
+            if !IsSelfManagingProc(WinGetProcessName(gDragSplitHwnd))
+                ScheduleReassert(gDragSplitHwnd, gDragMon, 2, keep, 2)
+            if !IsSelfManagingProc(WinGetProcessName(hwnd))
+                ScheduleReassert(hwnd, gDragMon, 2, cell, 2)
             gSplitAt[gDragSplitHwnd] := A_TickCount
             Log("drag: split " gDragSplitHwnd " with " hwnd
                 " -> " keep.l "," keep.t "->" keep.r "," keep.b
@@ -2467,7 +2669,8 @@ FinishDrag() {
             SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
             TrackPlacement(hwnd, gDragMon, cell)
             MarkPlaced(hwnd, gDragMon, cell)
-            ScheduleReassert(hwnd, gDragMon, 1, cell, 2)
+            if !IsSelfManagingProc(WinGetProcessName(hwnd))
+                ScheduleReassert(hwnd, gDragMon, 1, cell, 2)
             Log("drag: snapped " hwnd " into " cell.l "," cell.t " on " Hex(gDragMon))
         }
         ; Windows pins a taskbar button to the monitor where the drag started.
@@ -2617,7 +2820,16 @@ MenuEditRules(*) {
 
 
 MenuReloadRules(*) {
+    global gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey
+    ; Unregister the current chords first: editing a hotkey in the ini and
+    ; reloading used to silently keep the old binding until restart.
+    for hk in [gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey] {
+        if (hk != "")
+            try Hotkey(hk, "Off")
+    }
     LoadConfig()
+    RegisterHotkeys()
+    ApplyRunAtStartup()
     RefreshTray()
     Log("rules reloaded")
 }
@@ -2827,7 +3039,8 @@ GroupModeClick() {
     if (StrLower(WinGetProcessName(w)) = StrLower(WinGetProcessName(A_ScriptHwnd)))
         return                                   ; our own GUIs
     cls := WinGetClass(w)
-    if (cls = "Progman" || cls = "WorkerW" || cls = "Shell_TrayWnd")
+    if (cls = "Progman" || cls = "WorkerW" || cls = "Shell_TrayWnd"
+        || cls = "Shell_SecondaryTrayWnd")
         return                                   ; desktop / taskbar
     for i, m in gGroupSel {
         if (m = w) {
@@ -2864,6 +3077,18 @@ AddOverlay(hwnd) {
 ConfirmGroup() {
     global
     sel := gGroupSel.Clone()
+    ; A selected window may have closed or crashed since it was clicked.
+    ; Moving a dead handle throws (and a dead speaker would stack every
+    ; member toward 0,0), so drop dead/invisible members first.
+    live := []
+    for h in sel {
+        if !DllCall("IsWindow", "ptr", h, "int")
+            continue
+        if (WinGetMinMax(h) = -1)
+            continue
+        live.Push(h)
+    }
+    sel := live
     ClearOverlays()
     try gGroupBanner.Destroy()
     gGroupBanner := 0
@@ -2962,6 +3187,7 @@ RenderBar(grp) {
 
 
 ActivateMember(grp, idx, *) {
+    global gGroupStyle
     if (idx > grp.members.Length)
         return
     if GetKeyState("Ctrl", "P") {
@@ -3008,7 +3234,7 @@ Ungroup(grp) {
 
 
 MaintainGroups() {
-    global gGroups
+    global gGroups, gBarVisibility
     if (gGroups.Length = 0)
         return
     fg := WinExist("A")
@@ -3019,18 +3245,25 @@ MaintainGroups() {
             if DllCall("IsWindow", "ptr", m)
                 live.Push(m)
         grp.members := live
-        if (grp.members.Length = 0) {
+        ; A group of one has nothing to switch between: dissolve it (its
+        ; bar and gui would otherwise linger forever). Mirrors the death
+        ; path in RemoveMember.
+        if (grp.members.Length < 2) {
             try grp.gui.Destroy()
-            Log("group dissolved (no members left)")
+            grp.gui := 0
+            grp.shown := false
+            Log("group dissolved (" grp.members.Length " member(s) left)")
             continue
         }
         if (grp.active > grp.members.Length)
             grp.active := grp.members.Length
         if (grp.needRender) {
             grp.needRender := false
-            wasShown := grp.shown
+            ; RenderBar shows the gui unconditionally and sets shown=true.
+            ; The visibility logic below hides it again when the bar
+            ; should be hidden — restoring the old flag here left a
+            ; physically visible bar that no branch would ever hide.
             RenderBar(grp)
-            grp.shown := wasShown
         }
         vis := true
         if (gBarVisibility = "foreground") {
@@ -3124,7 +3357,10 @@ SnapActiveWindow(hkName := "") {
             SetWindowPosRect(hwnd, region.l, region.t, region.r - region.l, region.b - region.t)
             TrackPlacement(hwnd, mon, region)
             MarkPlaced(hwnd, mon, region)
-            ScheduleReassert(hwnd, mon, 1, region, 2)
+            ; Manual snap still places the window, but an app that arranges
+            ; itself is not held afterwards (same rule as HandleWindow).
+            if !IsSelfManagingProc(WinGetProcessName(hwnd))
+                ScheduleReassert(hwnd, mon, 1, region, 2)
             QueueDeferred(hwnd, "tidy", mon,,, 1400)
             Log("snap-active " hwnd " into " GridName(grid) " free region")
             return

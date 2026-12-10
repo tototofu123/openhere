@@ -130,6 +130,44 @@ Check(t && t.hwnd = 333333, "app arrival splits the left app")
 t := FindSplitTarget([leftB, leftA], false, waL)
 Check(t && t.hwnd = 333333, "browser rule beats leftmost preference")
 
+; --- a merged region must never swallow an occupied interior cell
+; 3x3 with only the centre taken: corner-only growth used to produce one
+; region covering the whole monitor, centre window included.
+grid33 := LadderRungs(waL)[4]
+cells33 := GridCells(grid33, waL)
+centre := 0
+for c33 in cells33
+    if (c33.ci = 2 && c33.ri = 2)
+        centre := c33
+occ33 := [{l: centre.l, t: centre.t, r: centre.r, b: centre.b, solid: true}]
+regions33 := FreeRegions(cells33, occ33, true)
+cx33 := (centre.l + centre.r) // 2, cy33 := (centre.t + centre.b) // 2
+coversCentre := false
+for r33 in regions33
+    if (cx33 >= r33.l && cx33 <= r33.r && cy33 >= r33.t && cy33 <= r33.b)
+        coversCentre := true
+Check(!coversCentre, "a free region never covers the occupied centre cell")
+disjoint := true
+for i, ra in regions33 {
+    for j, rb in regions33 {
+        if (j <= i)
+            continue
+        if (ra.l < rb.r && ra.r > rb.l && ra.t < rb.b && ra.b > rb.t)
+            disjoint := false
+    }
+}
+Check(disjoint, "free regions never overlap each other")
+
+; --- browser arrival prefers the leftmost browser, not the first in the list
+midB := {l: 853, t: 0, r: 1706, b: 1528, proc: "chrome.exe", isBrowser: true, hwnd: 444444, lastActive: 400}
+t := FindSplitTarget([leftA, rightB, midB], true, waL)
+Check(t && t.hwnd = 444444, "browser arrival splits the leftmost browser")
+
+; --- a maximized/fullscreen window cannot be a split target
+fullWin := {l: 0, t: 0, r: 2560, b: 1528, proc: "notepad.exe", isBrowser: false, hwnd: 555555, lastActive: 100}
+t := FindSplitTarget([fullWin], false, waL)
+Check(!t, "a monitor-covering window is never a split target")
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-grid.txt")
 ExitApp(fail ? 1 : 0)

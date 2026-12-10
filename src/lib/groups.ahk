@@ -102,7 +102,8 @@ GroupModeClick() {
     if (StrLower(WinGetProcessName(w)) = StrLower(WinGetProcessName(A_ScriptHwnd)))
         return                                   ; our own GUIs
     cls := WinGetClass(w)
-    if (cls = "Progman" || cls = "WorkerW" || cls = "Shell_TrayWnd")
+    if (cls = "Progman" || cls = "WorkerW" || cls = "Shell_TrayWnd"
+        || cls = "Shell_SecondaryTrayWnd")
         return                                   ; desktop / taskbar
     for i, m in gGroupSel {
         if (m = w) {
@@ -139,6 +140,18 @@ AddOverlay(hwnd) {
 ConfirmGroup() {
     global
     sel := gGroupSel.Clone()
+    ; A selected window may have closed or crashed since it was clicked.
+    ; Moving a dead handle throws (and a dead speaker would stack every
+    ; member toward 0,0), so drop dead/invisible members first.
+    live := []
+    for h in sel {
+        if !DllCall("IsWindow", "ptr", h, "int")
+            continue
+        if (WinGetMinMax(h) = -1)
+            continue
+        live.Push(h)
+    }
+    sel := live
     ClearOverlays()
     try gGroupBanner.Destroy()
     gGroupBanner := 0
@@ -237,6 +250,7 @@ RenderBar(grp) {
 
 
 ActivateMember(grp, idx, *) {
+    global gGroupStyle
     if (idx > grp.members.Length)
         return
     if GetKeyState("Ctrl", "P") {
@@ -283,7 +297,7 @@ Ungroup(grp) {
 
 
 MaintainGroups() {
-    global gGroups
+    global gGroups, gBarVisibility
     if (gGroups.Length = 0)
         return
     fg := WinExist("A")
@@ -294,18 +308,25 @@ MaintainGroups() {
             if DllCall("IsWindow", "ptr", m)
                 live.Push(m)
         grp.members := live
-        if (grp.members.Length = 0) {
+        ; A group of one has nothing to switch between: dissolve it (its
+        ; bar and gui would otherwise linger forever). Mirrors the death
+        ; path in RemoveMember.
+        if (grp.members.Length < 2) {
             try grp.gui.Destroy()
-            Log("group dissolved (no members left)")
+            grp.gui := 0
+            grp.shown := false
+            Log("group dissolved (" grp.members.Length " member(s) left)")
             continue
         }
         if (grp.active > grp.members.Length)
             grp.active := grp.members.Length
         if (grp.needRender) {
             grp.needRender := false
-            wasShown := grp.shown
+            ; RenderBar shows the gui unconditionally and sets shown=true.
+            ; The visibility logic below hides it again when the bar
+            ; should be hidden — restoring the old flag here left a
+            ; physically visible bar that no branch would ever hide.
             RenderBar(grp)
-            grp.shown := wasShown
         }
         vis := true
         if (gBarVisibility = "foreground") {

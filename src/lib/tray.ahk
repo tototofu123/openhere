@@ -122,7 +122,16 @@ MenuEditRules(*) {
 
 
 MenuReloadRules(*) {
+    global gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey
+    ; Unregister the current chords first: editing a hotkey in the ini and
+    ; reloading used to silently keep the old binding until restart.
+    for hk in [gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey] {
+        if (hk != "")
+            try Hotkey(hk, "Off")
+    }
     LoadConfig()
+    RegisterHotkeys()
+    ApplyRunAtStartup()
     RefreshTray()
     Log("rules reloaded")
 }

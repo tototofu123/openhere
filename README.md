@@ -55,7 +55,7 @@ The tray icon is OpenHere itself: **left-click it to pause/resume**. The state c
 
 ## Grouping (v0.3)
 
-Press **Ctrl+Alt+G** to enter grouping mode: click the windows you want to group (a translucent highlight marks the selection, click again to unselect), then press **Ctrl+Alt+G** again to confirm. The members stack into one cell — unsnapped ones get snapped by construction — with a floating **tab bar** across the top of the cell: click a tab to switch windows, arrows appear when there are more tabs than fit (10+ on a half-cell, titles truncated), and the bar is only visible while a member of the group is the foreground window. Groups dissolve automatically when their last window closes. Esc cancels grouping mode.
+Press **Ctrl+Alt+G** to enter grouping mode: click the windows you want to group (a translucent highlight marks the selection, click again to unselect), then press **Ctrl+Alt+G** again to confirm. The members stack into one cell — unsnapped ones get snapped by construction — with a floating **tab bar** across the top of the cell: click a tab to switch windows, arrows appear when there are more tabs than fit (10+ on a half-cell, titles truncated), and the bar stays visible while the group exists (`bar_visibility=foreground` in the ini makes it show only while a member is the foreground window). Groups dissolve automatically when fewer than two members remain. Esc cancels grouping mode.
 
 The vocabulary is borrowed from [agent-bus](https://github.com/tototofu123/agent-bus): a group is a *room*, members join by clicking, and one member is the *speaker*. `mode=minimize` in the ini makes the previous speaker minimize on switch instead of stacking.
 
@@ -212,7 +212,10 @@ AutoHotkey64.exe /ErrorStdOut tools\test-drag-split.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-bounce.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-drag-live.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-region-live.ahk
+AutoHotkey64.exe /ErrorStdOut tools\test-restore.ahk
 ```
+
+`tools/test-restore.ahk` checks that dead windows are pruned from the restore watcher without an error.
 
 `tools/test-grid.ahk` checks ladder defaults, slot detection with a full-width bottom window, the browser split rule, and the free-space regions. `tools/test-drag-split.ahk` checks which half a drop takes on portrait and landscape cells, and that empty or tiny cells are never split. `tools/test-bounce.ahk` checks that a placed window is never placed again, that the hold is short and bounded, that a hold queued while the queue drains survives, that the automatic tidy leaves your own windows alone, and that an app that arranges itself is left alone. `tools/test-drag-live.ahk` drives the split against two real top-level windows, one of which refuses to shrink below 800 px, and checks that it keeps its width while its partner gives up the space. `tools/test-region-live.ahk` drives the placement against real windows: the newcomer takes the whole free region, and a window the running instance spawned stays on the screen of the app's other window. All write results to `%TEMP%` and exit non-zero on failure.
 

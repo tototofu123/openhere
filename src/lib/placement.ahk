@@ -119,17 +119,18 @@ AlreadyPlaced(hwnd) {
 
 
 PrunePlaced() {
-    global gPlaced, gUserShape
-    if (gPlaced.Count = 0)
-        return
+    global gPlaced, gUserShape, gSplitAt
     for hwnd in gPlaced.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gPlaced.Delete(hwnd)
-    if (gUserShape.Count = 0)
-        return
     for hwnd in gUserShape.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gUserShape.Delete(hwnd)
+    ; gSplitAt was never pruned: its entries grew without bound and a
+    ; recycled handle inherited a dead window's split cooldown.
+    for hwnd in gSplitAt.Clone()
+        if !DllCall("IsWindow", "ptr", hwnd)
+            gSplitAt.Delete(hwnd)
 }
 
 
@@ -225,7 +226,12 @@ MonitorProtected(mon, excludeHwnd) {
     DllCall("GetMonitorInfoW", "ptr", mon, "ptr", mi, "ptr")
     l := NumGet(mi, 4, "Int"), t := NumGet(mi, 8, "Int")
     r := NumGet(mi, 12, "Int"), b := NumGet(mi, 16, "Int")
-    fullArea := (r - l) * (b - t)
+    ; Measure cover against the work area, not the full rect: a maximized
+    ; window covers the work area exactly but only ~92% of the full rect
+    ; when the taskbar is thick, which missed the 95% test entirely.
+    wa := MonitorWorkArea(mon)
+    fullArea := (wa.right - wa.left) * (wa.bottom - wa.top)
+    l := wa.left, t := wa.top, r := wa.right, b := wa.bottom
 
     for hwnd in WinGetList() {
         if (hwnd = excludeHwnd)
@@ -498,9 +504,20 @@ ScheduleReassert(hwnd, targetMon, attempt, desired, checks := 3) {
 ; SetTimer closures proved unreliable when created inside hook callbacks
 QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 400, checks := 0) {
     global gPending
-    for item in gPending
-        if (item.hwnd = hwnd && item.kind = kind)
+    for item in gPending {
+        if (item.hwnd = hwnd && item.kind = kind) {
+            ; Already queued: refresh the parameters instead of dropping
+            ; the new attempt/delay. Silently discarding them froze
+            ; whichever retry chain landed first and could exhaust it.
+            item.mon := targetMon
+            item.attempt := attempt
+            item.desired := desired
+            item.delay := delay
+            item.checks := checks
+            item.at := A_TickCount
             return
+        }
+    }
     gPending.Push({hwnd: hwnd, kind: kind, at: A_TickCount, delay: delay,
                    mon: targetMon, attempt: attempt, desired: desired,
                    checks: checks})
@@ -528,6 +545,11 @@ HoldBlockedReason(hwnd, desired, mm := -99, mouseDown := -1) {
             return ""
         mm := WinGetMinMax(hwnd)
     }
+    ; A minimized window's rect never matches its slot, and moving it is
+    ; pointless: skip the check instead of burning a re-assert attempt on
+    ; it (and SetWindowPos-ing a minimized window).
+    if (mm = -1)
+        return "minimized"
     if (desired != "") {
         ; The window sits in a slot, but the user (or the app) maximized
         ; it. Un-maximizing it here is the "it keeps going back to half
@@ -727,16 +749,24 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         Log("target monitor protected — moving " hwnd " to viewport " Hex(targetMon) " without tiling")
         wa := MonitorWorkArea(targetMon)
         waW := wa.right - wa.left, waH := wa.bottom - wa.top
-        wasMax := (WinGetMinMax(hwnd) = 1)
-        if wasMax
+        ; Do NOT re-maximize a newborn that arrived maximized: this
+        ; monitor is protected precisely because something already covers
+        ; it. Re-maximizing buried that fullscreen window instead.
+        if (WinGetMinMax(hwnd) = 1)
             WinRestoreGuarded(hwnd)
         rc := VisibleRect(hwnd)
         winW := rc.right - rc.left, winH := rc.bottom - rc.top
         x := wa.left + (waW - winW) // 2
         y := wa.top + (waH - winH) // 2
+        if (winW < waW)
+            x := Max(wa.left, Min(x, wa.right - winW))
+        else
+            x := wa.left
+        if (winH < waH)
+            y := Max(wa.top, Min(y, wa.bottom - winH))
+        else
+            y := wa.top
         SetWindowPosRect(hwnd, x, y, winW, winH, false)
-        if wasMax
-            DllCall("ShowWindow", "ptr", hwnd, "int", SW_MAXIMIZE, "int")
         TrackPlacement(hwnd, targetMon, "")
         MarkPlaced(hwnd, targetMon, "")
         ; Without foregrounding, Windows leaves the taskbar button on the
@@ -847,10 +877,22 @@ OnWinShow(hHook, event, hwnd, idObject, idChild, eventThread, eventTime) {
 
 Watchdog() {
     global gPending, gLastActive, gDragActive
-    MaintainGroups()
-    PollAgentCommands()
-    RestoreWatch()
-    PrunePlaced()
+    try MaintainGroups()
+    catch Error as err {
+        Log("MaintainGroups failed: " err.Message " in " err.What)
+    }
+    try PollAgentCommands()
+    catch Error as err {
+        Log("PollAgentCommands failed: " err.Message " in " err.What)
+    }
+    try RestoreWatch()
+    catch Error as err {
+        Log("RestoreWatch failed: " err.Message " in " err.What)
+    }
+    try PrunePlaced()
+    catch Error as err {
+        Log("PrunePlaced failed: " err.Message " in " err.What)
+    }
     fg := WinExist("A")
     if (fg && fg != A_ScriptHwnd)
         gLastActive[fg] := A_TickCount
@@ -881,18 +923,26 @@ Watchdog() {
     }
     gPending := remaining
     for item in due {
-        if (item.kind = "retry") {
-            HandleWindow(item.hwnd, true, false, item.attempt)
-        } else if (item.kind = "restore") {
-            RePlaceRestored(item.hwnd, item.mon)
-        } else if (item.kind = "tidy") {
-            TidyGrid(item.mon, true)
-        } else if (item.kind = "hotkeys") {
-            RegisterHotkeys(item.attempt)
-        } else if (item.kind = "activate") {
-            ActivateForTaskbar(item.hwnd)
-        } else {
-            Reassert(item.hwnd, item.mon, item.attempt, item.desired, item.checks)
+        ; One throwing item (a window that closed mid-loop, a dead handle
+        ; in WinGetProcessName) must not abort the rest of this tick's due
+        ; list — those items are already removed from the queue.
+        try {
+            if (item.kind = "retry") {
+                HandleWindow(item.hwnd, true, false, item.attempt)
+            } else if (item.kind = "restore") {
+                RePlaceRestored(item.hwnd, item.mon)
+            } else if (item.kind = "tidy") {
+                TidyGrid(item.mon, true)
+            } else if (item.kind = "hotkeys") {
+                RegisterHotkeys(item.attempt)
+            } else if (item.kind = "activate") {
+                ActivateForTaskbar(item.hwnd)
+            } else {
+                Reassert(item.hwnd, item.mon, item.attempt, item.desired, item.checks)
+            }
+        } catch Error as err {
+            Log("watchdog item " item.kind " for " item.hwnd " failed: "
+                err.Message " in " err.What)
         }
     }
 }

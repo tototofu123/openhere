@@ -140,7 +140,9 @@ PollAgentCommands() {
                     continue
                 if !InStr(StrLower(WinGetTitle(h)), StrLower(arg))
                     continue
-                DllCall("SetWindowPos", "ptr", h, "ptr", (cmd = "bottom") ? 1 : 0,
+                ; HWND_BOTTOM=1, HWND_TOP=-1. Passing 0 here made the
+                ; window permanently TOPMOST instead of merely on top.
+                DllCall("SetWindowPos", "ptr", h, "ptr", (cmd = "bottom") ? 1 : -1,
                         "int", 0, "int", 0, "int", 0, "int", 0,
                         "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
             }

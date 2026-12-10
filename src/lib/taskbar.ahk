@@ -70,7 +70,10 @@ SnapActiveWindow(hkName := "") {
             SetWindowPosRect(hwnd, region.l, region.t, region.r - region.l, region.b - region.t)
             TrackPlacement(hwnd, mon, region)
             MarkPlaced(hwnd, mon, region)
-            ScheduleReassert(hwnd, mon, 1, region, 2)
+            ; Manual snap still places the window, but an app that arranges
+            ; itself is not held afterwards (same rule as HandleWindow).
+            if !IsSelfManagingProc(WinGetProcessName(hwnd))
+                ScheduleReassert(hwnd, mon, 1, region, 2)
             QueueDeferred(hwnd, "tidy", mon,,, 1400)
             Log("snap-active " hwnd " into " GridName(grid) " free region")
             return
