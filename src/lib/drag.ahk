@@ -175,6 +175,8 @@ DragTargetFor(cell, occ, mx, my) {
         cellArea := (cell.r - cell.l) * (cell.b - cell.t)
         best := 0, bestArea := 0
         for w in occ {
+            if (DllCall("IsWindow", "ptr", w.hwnd, "int") && WinGetMinMax(w.hwnd) = 1)
+                continue
             ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
             orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
             if (orr <= ol || ob <= ot)
@@ -265,6 +267,12 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
 FindDragSplit(cell, occ, mx, my) {
     target := 0
     for w in occ {
+        ; A maximized window cannot be halved: SetWindowPos on it is
+        ; ignored, so splitting against it squeezed the dropped window
+        ; into a 320px sliver at the screen edge (the Explorer strip).
+        ; Same guard the automatic split uses in FindSplitTarget.
+        if (DllCall("IsWindow", "ptr", w.hwnd, "int") && WinGetMinMax(w.hwnd) = 1)
+            continue
         if (Abs(w.l - cell.l) <= 8 && Abs(w.t - cell.t) <= 8
             && Abs(w.r - cell.r) <= 8 && Abs(w.b - cell.b) <= 8) {
             target := w

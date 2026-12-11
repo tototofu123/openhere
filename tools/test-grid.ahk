@@ -191,6 +191,16 @@ Check(RectsUnionArea([{l: 0, t: 0, r: 100, b: 100}, {l: 200, t: 0, r: 300, b: 10
 Check(RectsUnionArea([{l: 0, t: 0, r: 300, b: 100}, {l: 50, t: 20, r: 80, b: 80}]) = 30000,
     "a contained rectangle adds nothing")
 
+; --- a split result must stay usable, not collapse to a sliver
+Check(SplitSpotTooSmall({l: 0, t: 0, r: 320, b: 1528}, waL),
+    "a 320px full-height strip is too small to hand a newcomer")
+Check(!SplitSpotTooSmall({l: 0, t: 0, r: 640, b: 1528}, waL),
+    "a half-width split result is usable")
+Check(!SplitSpotTooSmall({l: 2560, t: 155, r: 4000, b: 992}, waP),
+    "a portrait third is usable")
+Check(SplitSpotTooSmall({l: 2560, t: 155, r: 2880, b: 992}, waP),
+    "a 320px portrait strip is too small")
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-grid.txt")
 ExitApp(fail ? 1 : 0)

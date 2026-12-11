@@ -1085,10 +1085,10 @@ RectsUnionArea(rects) {
 FindSmallSpot(wa, obstacles) {
     landscape := (wa.right - wa.left >= wa.bottom - wa.top)
     for div in [3, 4] {
-        ww := Max(320, (wa.right - wa.left) // div)
-        wh := Max(240, (wa.bottom - wa.top) // div)
-        spanX := wa.right - wa.left - ww
-        spanY := wa.bottom - wa.top - wh
+        ww := Min(wa.right - wa.left, Max(320, (wa.right - wa.left) // div))
+        wh := Min(wa.bottom - wa.top, Max(240, (wa.bottom - wa.top) // div))
+        spanX := Max(0, wa.right - wa.left - ww)
+        spanY := Max(0, wa.bottom - wa.top - wh)
         best := 0, bestCover := 0
         Loop 13 {
             ix := A_Index - 1
@@ -1227,6 +1227,18 @@ TidyGrid(targetMon, onlyPlaced := false) {
 ; to that side's real edge instead, shrinking the partner. The window
 ; with the constraint keeps its size; the other one gives up the space.
 ; ------------------------------------------------------------
+; Is a split result too small to hand a newcomer? A partner with a huge
+; minimum size can squeeze the other side to the 320px floor in
+; ResolveSplitSizes — a full-height sliver at the screen edge that then
+; gets remembered as the window's restore slot. Automatic placement
+; falls back to FindSmallSpot instead of shipping that.
+SplitSpotTooSmall(spot, wa) {
+    w := spot.r - spot.l, h := spot.b - spot.t
+    return (w <= 320 || w < (wa.right - wa.left) // 6
+        || h <= 240 || h < (wa.bottom - wa.top) // 6)
+}
+
+
 ResolveSplitSizes(a, b, actualA, actualB) {
     static MIN_W := 320, MIN_H := 240
     horizontal := (Abs(a.r - b.l) <= 8 || Abs(b.r - a.l) <= 8)
@@ -1891,7 +1903,21 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
             }
             ; Windows with a minimum size keep theirs; the partner gives up
             ; the overlap so the two still fit inside the original slot.
+            origT := {l: target.l, t: target.t, r: target.r, b: target.b}
             FitSplitPair(target.hwnd, keep, hwnd, spot)
+            if (SplitSpotTooSmall(spot, wa)) {
+                ; The partner's minimum squeezed the newcomer into a
+                ; sliver. Give the partner its slot back and place the
+                ; newcomer small instead of shipping an unusable strip
+                ; (which restore would then keep re-applying).
+                SetWindowPosRect(target.hwnd, origT.l, origT.t, origT.r - origT.l, origT.b - origT.t)
+                TrackPlacement(target.hwnd, targetMon, origT)
+                MarkPlaced(target.hwnd, targetMon, origT)
+                spot2 := FindSmallSpot(wa, occAll)
+                SetWindowPosRect(hwnd, spot2.l, spot2.t, spot2.r - spot2.l, spot2.b - spot2.t, false)
+                Log("crowded — split squeezed newcomer to a sliver; restored partner, small fallback at " spot2.l "," spot2.t)
+                return {l: spot2.l, t: spot2.t, r: spot2.r, b: spot2.b, kind: "small"}
+            }
             ; The partner just gave up half its slot. Hold that too, or the
             ; app restores its old size and the two windows overlap again.
             ; An app that arranges itself is left alone — holding it would
@@ -2778,6 +2804,8 @@ DragTargetFor(cell, occ, mx, my) {
         cellArea := (cell.r - cell.l) * (cell.b - cell.t)
         best := 0, bestArea := 0
         for w in occ {
+            if (DllCall("IsWindow", "ptr", w.hwnd, "int") && WinGetMinMax(w.hwnd) = 1)
+                continue
             ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
             orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
             if (orr <= ol || ob <= ot)
@@ -2868,6 +2896,12 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
 FindDragSplit(cell, occ, mx, my) {
     target := 0
     for w in occ {
+        ; A maximized window cannot be halved: SetWindowPos on it is
+        ; ignored, so splitting against it squeezed the dropped window
+        ; into a 320px sliver at the screen edge (the Explorer strip).
+        ; Same guard the automatic split uses in FindSplitTarget.
+        if (DllCall("IsWindow", "ptr", w.hwnd, "int") && WinGetMinMax(w.hwnd) = 1)
+            continue
         if (Abs(w.l - cell.l) <= 8 && Abs(w.t - cell.t) <= 8
             && Abs(w.r - cell.r) <= 8 && Abs(w.b - cell.b) <= 8) {
             target := w

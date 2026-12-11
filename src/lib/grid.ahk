@@ -555,10 +555,10 @@ RectsUnionArea(rects) {
 FindSmallSpot(wa, obstacles) {
     landscape := (wa.right - wa.left >= wa.bottom - wa.top)
     for div in [3, 4] {
-        ww := Max(320, (wa.right - wa.left) // div)
-        wh := Max(240, (wa.bottom - wa.top) // div)
-        spanX := wa.right - wa.left - ww
-        spanY := wa.bottom - wa.top - wh
+        ww := Min(wa.right - wa.left, Max(320, (wa.right - wa.left) // div))
+        wh := Min(wa.bottom - wa.top, Max(240, (wa.bottom - wa.top) // div))
+        spanX := Max(0, wa.right - wa.left - ww)
+        spanY := Max(0, wa.bottom - wa.top - wh)
         best := 0, bestCover := 0
         Loop 13 {
             ix := A_Index - 1
@@ -697,6 +697,18 @@ TidyGrid(targetMon, onlyPlaced := false) {
 ; to that side's real edge instead, shrinking the partner. The window
 ; with the constraint keeps its size; the other one gives up the space.
 ; ------------------------------------------------------------
+; Is a split result too small to hand a newcomer? A partner with a huge
+; minimum size can squeeze the other side to the 320px floor in
+; ResolveSplitSizes — a full-height sliver at the screen edge that then
+; gets remembered as the window's restore slot. Automatic placement
+; falls back to FindSmallSpot instead of shipping that.
+SplitSpotTooSmall(spot, wa) {
+    w := spot.r - spot.l, h := spot.b - spot.t
+    return (w <= 320 || w < (wa.right - wa.left) // 6
+        || h <= 240 || h < (wa.bottom - wa.top) // 6)
+}
+
+
 ResolveSplitSizes(a, b, actualA, actualB) {
     static MIN_W := 320, MIN_H := 240
     horizontal := (Abs(a.r - b.l) <= 8 || Abs(b.r - a.l) <= 8)

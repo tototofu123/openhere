@@ -435,7 +435,21 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
             }
             ; Windows with a minimum size keep theirs; the partner gives up
             ; the overlap so the two still fit inside the original slot.
+            origT := {l: target.l, t: target.t, r: target.r, b: target.b}
             FitSplitPair(target.hwnd, keep, hwnd, spot)
+            if (SplitSpotTooSmall(spot, wa)) {
+                ; The partner's minimum squeezed the newcomer into a
+                ; sliver. Give the partner its slot back and place the
+                ; newcomer small instead of shipping an unusable strip
+                ; (which restore would then keep re-applying).
+                SetWindowPosRect(target.hwnd, origT.l, origT.t, origT.r - origT.l, origT.b - origT.t)
+                TrackPlacement(target.hwnd, targetMon, origT)
+                MarkPlaced(target.hwnd, targetMon, origT)
+                spot2 := FindSmallSpot(wa, occAll)
+                SetWindowPosRect(hwnd, spot2.l, spot2.t, spot2.r - spot2.l, spot2.b - spot2.t, false)
+                Log("crowded — split squeezed newcomer to a sliver; restored partner, small fallback at " spot2.l "," spot2.t)
+                return {l: spot2.l, t: spot2.t, r: spot2.r, b: spot2.b, kind: "small"}
+            }
             ; The partner just gave up half its slot. Hold that too, or the
             ; app restores its old size and the two windows overlap again.
             ; An app that arranges itself is left alone — holding it would
