@@ -114,6 +114,52 @@ b := {l: 3280, t: 155, r: 4000, b: 992}
 ResolveSplitSizes(a, b, {left: 2560, right: 5000}, {left: 3280, right: 4000})
 Check(b.l = 3680 && a.r = 3680, "shrink stops at a 320px minimum for the partner")
 
+; --- drag speed: fast flick vs slow settle -------------------------
+Check(DragSpeedFromSamples([]) = 0, "no samples is not fast")
+Check(DragSpeedFromSamples([{x: 0, y: 0, t: 100}]) = 0, "one sample is not fast")
+Check(DragSpeedFromSamples([{x: 100, y: 100, t: 0}, {x: 100, y: 100, t: 250}]) = 0,
+    "holding still decays to zero speed")
+Check(DragSpeedFromSamples([{x: 0, y: 0, t: 0}, {x: 300, y: 0, t: 200}]) > 700,
+    "a 300px move in 200ms is a flick")
+Check(DragSpeedFromSamples([{x: 0, y: 0, t: 0}, {x: 1000, y: 0, t: 1000},
+                            {x: 1010, y: 0, t: 1100}, {x: 1020, y: 0, t: 1200}]) < 700,
+    "an old jump does not count once the cursor settles")
+
+; --- slow drag: fine half of the band, other half when taken ----------
+waP2 := {left: 2560, top: 155, right: 4000, bottom: 2667}
+rungsP := LadderRungs(waP2)
+fineP := GridCells(rungsP[2], waP2)
+coarseP := GridCells(rungsP[1], waP2)
+st := SlowDragTarget(fineP, coarseP, [], 2900, 500)
+Check(st && st.cell.l = 2560 && st.cell.r = 3280 && st.splitHwnd = 0,
+    "slow drop in a free band takes the fine left half (1/6)")
+st := SlowDragTarget(fineP, coarseP, [], 3600, 500)
+Check(st && st.cell.l = 3280 && st.cell.r = 4000,
+    "slow drop on the right side takes the fine right half")
+
+occHalf := [{hwnd: 51, l: 2560, t: 155, r: 3280, b: 992, solid: true}]
+st := SlowDragTarget(fineP, coarseP, occHalf, 2900, 500)
+Check(st && st.cell.l = 3280 && st.splitHwnd = 0,
+    "slow drop into a taken half takes the free other half without splitting")
+
+occBand := [{hwnd: 52, l: 2560, t: 155, r: 4000, b: 992, solid: true}]
+st := SlowDragTarget(fineP, coarseP, occBand, 2900, 500)
+Check(st && st.splitHwnd = 52 && st.cell.l = 2560 && st.cell.r = 3280
+    && st.splitRect.l = 3280,
+    "slow drop into a band one window owns splits that window")
+
+waL2 := {left: 0, top: 0, right: 2560, bottom: 1528}
+rungsL := LadderRungs(waL2)
+fineL := GridCells(rungsL[2], waL2)
+coarseL := GridCells(rungsL[1], waL2)
+st := SlowDragTarget(fineL, coarseL, [], 400, 300)
+Check(st && st.cell.t = 0 && st.cell.b = 764 && st.cell.r = 1280,
+    "slow drop on landscape takes the top quarter of the half")
+occHalfL := [{hwnd: 53, l: 0, t: 0, r: 1280, b: 764, solid: true}]
+st := SlowDragTarget(fineL, coarseL, occHalfL, 400, 300)
+Check(st && st.cell.t = 764 && st.splitHwnd = 0,
+    "slow drop into a taken quarter takes the free bottom quarter")
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-drag-split.txt")
 ExitApp(fail ? 1 : 0)

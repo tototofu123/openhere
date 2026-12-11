@@ -8,7 +8,7 @@
 ; possible to refill a cell after another window was closed.
 ; ------------------------------------------------------------
 DragWatch() {
-    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect, gEnabled
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect, gEnabled, gDragHist, gDragStartX, gDragStartY, gDragSlowSpeed
     ; Paused means paused: no snapping, no splitting, nothing. The master
     ; toggle is checked on every other entry point; the drag path was the
     ; one exception (a drop while paused still moved windows).
@@ -41,6 +41,9 @@ DragWatch() {
         gDragStartMon := MonitorFromHwnd(h)
         gDragActive := false
         gDragCell := 0
+        gDragStartX := mx
+        gDragStartY := my
+        gDragHist := [{x: mx, y: my, t: A_TickCount}]
         return
     }
 
@@ -59,6 +62,20 @@ DragWatch() {
     wa := MonitorWorkArea(mon)
     occ := CollectOccupied(mon, gDragHwnd, wa)
     grid := DetectGrid(occ, wa)
+
+    ; Drag speed chooses the slot size, live: a fast flick drops the
+    ; coarse slot (a whole 1/3 band on a portrait screen, a whole 1/2
+    ; on a landscape one), while a slow/small movement takes the fine
+    ; half of the band under the cursor (1/6 portrait, 1/4 landscape).
+    ; Settling still for a moment decays the measured speed and flips
+    ; the overlay to the fine target, which is how a 1/3 window in its
+    ; own band shrinks to 1/6 and a fast re-drag grows it back.
+    gDragHist.Push({x: mx, y: my, t: A_TickCount})
+    while (gDragHist.Length > 1 && A_TickCount - gDragHist[1].t > 600)
+        gDragHist.RemoveAt(1)
+    speed := DragSpeedFromSamples(gDragHist)
+    nudge := (Abs(mx - gDragStartX) + Abs(my - gDragStartY) < 180)
+    slow := (speed < gDragSlowSpeed || nudge)
     found := 0, bestDist := 0
     gDragSplitHwnd := 0, gDragSplitRect := 0
     if (grid != "") {
@@ -74,7 +91,23 @@ DragWatch() {
             hovered := cell
             break
         }
-        if hovered {
+        ; Slow/small drag: aim at the fine half of the coarse band under
+        ; the cursor (1/6 on portrait, 1/4 on landscape). The dragged
+        ; window itself is excluded from occ, so re-dragging a 1/3
+        ; window slowly inside its own band shrinks it to 1/6, and a
+        ; fast re-drag (slow=false) takes the whole band again.
+        if (slow && hovered) {
+            rungs := LadderRungs(wa)
+            if (rungs.Length >= 2) {
+                st := SlowDragTarget(GridCells(rungs[2], wa), GridCells(rungs[1], wa), occ, mx, my)
+                if st {
+                    found := st.cell
+                    gDragSplitHwnd := st.splitHwnd
+                    gDragSplitRect := st.splitRect
+                }
+            }
+        }
+        if (hovered && !found) {
             if (!CellOccupied(hovered, occ)) {
                 ; Free space: take the whole empty region, not one cell
                 ; of it. Dropping into an empty bottom row fills that
@@ -135,6 +168,69 @@ DragTargetFor(cell, occ, mx, my) {
     if !sd
         return 0
     return {cell: sd.spot, splitHwnd: sd.hwnd, splitRect: sd.keep}
+}
+
+
+; Recent cursor speed in px/s from drag samples {x, y, t}: only samples
+; within the last 250 ms count, so holding still to aim decays the speed
+; to ~0 and a flick reads high even if it ended moments ago.
+DragSpeedFromSamples(samples) {
+    if (samples.Length < 2)
+        return 0
+    last := samples[samples.Length]
+    first := last
+    for s in samples {
+        if (last.t - s.t <= 250) {
+            first := s
+            break
+        }
+    }
+    dt := last.t - first.t
+    if (dt <= 0)
+        return 0
+    dx := last.x - first.x, dy := last.y - first.y
+    return Sqrt(dx * dx + dy * dy) * 1000.0 / dt
+}
+
+
+; Slow-drag target: the fine half of the coarse band under the cursor.
+; Free half: take it. Half taken but the other half of the band free:
+; take the other half (never split a window that only owns its half).
+; Both halves taken: split the band owner when one window owns the
+; whole band, else split the fine cell's owner — the usual drop split.
+SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
+    fine := 0, band := 0
+    for c in fineCells {
+        if (mx >= c.l && mx <= c.r && my >= c.t && my <= c.b) {
+            fine := c
+            break
+        }
+    }
+    if !fine
+        return 0
+    for c in coarseCells {
+        if (mx >= c.l && mx <= c.r && my >= c.t && my <= c.b) {
+            band := c
+            break
+        }
+    }
+    if !CellOccupied(fine, occ)
+        return {cell: fine, splitHwnd: 0, splitRect: 0}
+    if band {
+        for c in fineCells {
+            if (c = fine)
+                continue
+            cx := (c.l + c.r) // 2, cy := (c.t + c.b) // 2
+            if (cx < band.l || cx > band.r || cy < band.t || cy > band.b)
+                continue
+            if !CellOccupied(c, occ)
+                return {cell: c, splitHwnd: 0, splitRect: 0}
+        }
+        t := DragTargetFor(band, occ, mx, my)
+        if t
+            return t
+    }
+    return DragTargetFor(fine, occ, mx, my)
 }
 
 
@@ -264,10 +360,13 @@ FinishDrag() {
 
 
 CancelDrag() {
-    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect, gDragHist, gDragStartX, gDragStartY
     HideDragOverlay()
     gDragSplitHwnd := 0
     gDragSplitRect := 0
+    gDragHist := []
+    gDragStartX := 0
+    gDragStartY := 0
     gDragHwnd := 0
     gDragRect := 0
     gDragStartMon := 0

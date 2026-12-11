@@ -79,6 +79,10 @@ gPending := []          ; deferred re-checks / re-asserts (watchdog queue)
 ; ---- live drag tracking (issues #2 and #3)
 gDragHwnd := 0
 gDragRect := 0
+gDragHist := []
+gDragStartX := 0
+gDragStartY := 0
+gDragSlowSpeed := 700
 gDragActive := false
 gDragCell := 0
 gDragMon := 0
