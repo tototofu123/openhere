@@ -165,6 +165,23 @@ st := SlowDragTarget(fineL, coarseL, occHalfL, 400, 300)
 Check(st && st.cell.t = 764 && st.splitHwnd = 0,
     "stopped drop into a taken quarter takes the free bottom quarter")
 
+; --- a window spanning the whole band can be split via a covered half --
+; Detected grid is finer than the band: the hovered cell is the right
+; half of the middle band, but the window behind it owns the full band.
+; Dropping there must split the band owner (previously no exact match
+; for the half cell, no split offered, drop fell through elsewhere).
+fineRight := {l: 3280, t: 992, r: 4000, b: 1830}
+occSpan := [{hwnd: 61, l: 2560, t: 992, r: 4000, b: 1830, solid: true}]
+t := DragTargetFor(fineRight, occSpan, 3600, 1400)
+Check(t && t.splitHwnd = 61, "dropping on a covered half splits the band-spanning owner")
+Check(t && t.cell.l = 3280 && t.cell.r = 4000 && t.cell.t = 992,
+    "the dropped window takes the right half of the band")
+Check(t && t.splitRect.l = 2560 && t.splitRect.r = 3280,
+    "the band owner keeps the left half")
+t := DragTargetFor(fineRight, occSpan, 2900, 1400)
+Check(t && t.splitHwnd = 61 && t.cell.l = 2560 && t.cell.r = 3280,
+    "dropping on the left side of the covered band takes the left half")
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-drag-split.txt")
 ExitApp(fail ? 1 : 0)

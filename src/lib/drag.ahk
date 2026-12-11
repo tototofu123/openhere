@@ -160,10 +160,34 @@ DragWatch() {
 
 ; Resolve one hovered cell into a drop target. Free cell: snap into it.
 ; Taken cell: halve its owner and take the half under the cursor.
+; The owner need not match the cell exactly: a window spanning the
+; whole band (detected grid is finer than the band) covers this cell
+; without owning it. Dropping on the covered half now splits that
+; spanning window along its long edge — previously FindDragSplit
+; found no exact match, no split was offered, and a half-window in the
+; band could never grow back to the full band because the drop kept
+; falling through to some other free region.
 DragTargetFor(cell, occ, mx, my) {
     if !CellOccupied(cell, occ)
         return {cell: cell, splitHwnd: 0, splitRect: 0}
     sd := FindDragSplit(cell, occ, mx, my)
+    if !sd {
+        cellArea := (cell.r - cell.l) * (cell.b - cell.t)
+        best := 0, bestArea := 0
+        for w in occ {
+            ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
+            orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
+            if (orr <= ol || ob <= ot)
+                continue
+            a := (orr - ol) * (ob - ot)
+            if (a > bestArea) {
+                bestArea := a
+                best := w
+            }
+        }
+        if (best && cellArea > 0 && bestArea >= 0.5 * cellArea)
+            sd := FindDragSplit({l: best.l, t: best.t, r: best.r, b: best.b}, occ, mx, my)
+    }
     if !sd
         return 0
     return {cell: sd.spot, splitHwnd: sd.hwnd, splitRect: sd.keep}
