@@ -67,10 +67,11 @@ WriteDefaultConfig(path) {
     "processes=windowsterminal.exe,wt.exe",
     "",
     "[dragging]",
-    "; drag speed (px/s) below which a drop takes the fine half-slot",
-    "; (1/6 on a portrait screen, 1/4 on a landscape one) instead of",
-    "; the whole band. A fast flick always takes the whole band.",
-    "slow_speed=700",
+    "; while dragging, holding the cursor still for this long (ms)",
+    "; switches the drop target to the fine half-slot (1/6 on a",
+    "; portrait screen, 1/4 on a landscape one). Moving at all — a",
+    "; direct drag — always takes the whole band (1/3 / 1/2).",
+    "dwell_ms=400",
     "",
     "[media]",
     "; extra process names treated as media players (comma-separated):",
@@ -137,9 +138,9 @@ LoadConfig() {
     gActivateOnMove := IniReadOr(path, "general", "activate_on_move", "1") = "1"
     gRunAtStartup := IniReadOr(path, "general", "run_at_startup", "1") = "1"
     gAgentQuiet := IniReadOr(path, "agent", "quiet", "1") = "1"
-    try gDragSlowSpeed := Integer(IniReadOr(path, "dragging", "slow_speed", "700"))
+    try gDragDwellMs := Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))
     catch
-        gDragSlowSpeed := 700
+        gDragDwellMs := 400
     gAgentProcs := []
     for p in StrSplit(IniRead(path, "agent", "procs", ""), ",", " \t") {
         p := StrLower(Trim(p))

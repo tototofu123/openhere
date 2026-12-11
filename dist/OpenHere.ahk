@@ -99,7 +99,7 @@ gDragRect := 0
 gDragHist := []         ; recent cursor samples during a drag {x, y, t}
 gDragStartX := 0
 gDragStartY := 0
-gDragSlowSpeed := 700   ; px/s below this a drag takes the fine half-slot
+gDragDwellMs := 400     ; ms stopped mid-drag before the target goes fine (1/6)
 gDragActive := false
 gDragCell := 0
 gDragMon := 0
@@ -196,10 +196,11 @@ WriteDefaultConfig(path) {
     "processes=windowsterminal.exe,wt.exe",
     "",
     "[dragging]",
-    "; drag speed (px/s) below which a drop takes the fine half-slot",
-    "; (1/6 on a portrait screen, 1/4 on a landscape one) instead of",
-    "; the whole band. A fast flick always takes the whole band.",
-    "slow_speed=700",
+    "; while dragging, holding the cursor still for this long (ms)",
+    "; switches the drop target to the fine half-slot (1/6 on a",
+    "; portrait screen, 1/4 on a landscape one). Moving at all — a",
+    "; direct drag — always takes the whole band (1/3 / 1/2).",
+    "dwell_ms=400",
     "",
     "[media]",
     "; extra process names treated as media players (comma-separated):",
@@ -266,9 +267,9 @@ LoadConfig() {
     gActivateOnMove := IniReadOr(path, "general", "activate_on_move", "1") = "1"
     gRunAtStartup := IniReadOr(path, "general", "run_at_startup", "1") = "1"
     gAgentQuiet := IniReadOr(path, "agent", "quiet", "1") = "1"
-    try gDragSlowSpeed := Integer(IniReadOr(path, "dragging", "slow_speed", "700"))
+    try gDragDwellMs := Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))
     catch
-        gDragSlowSpeed := 700
+        gDragDwellMs := 400
     gAgentProcs := []
     for p in StrSplit(IniRead(path, "agent", "procs", ""), ",", " \t") {
         p := StrLower(Trim(p))
@@ -2610,7 +2611,7 @@ RePlaceRestored(hwnd, mon) {
 ; possible to refill a cell after another window was closed.
 ; ------------------------------------------------------------
 DragWatch() {
-    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect, gEnabled, gDragHist, gDragStartX, gDragStartY, gDragSlowSpeed
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect, gEnabled, gDragHist, gDragStartX, gDragStartY, gDragDwellMs
     ; Paused means paused: no snapping, no splitting, nothing. The master
     ; toggle is checked on every other entry point; the drag path was the
     ; one exception (a drop while paused still moved windows).
@@ -2665,19 +2666,18 @@ DragWatch() {
     occ := CollectOccupied(mon, gDragHwnd, wa)
     grid := DetectGrid(occ, wa)
 
-    ; Drag speed chooses the slot size, live: a fast flick drops the
-    ; coarse slot (a whole 1/3 band on a portrait screen, a whole 1/2
-    ; on a landscape one), while a slow/small movement takes the fine
-    ; half of the band under the cursor (1/6 portrait, 1/4 landscape).
-    ; Settling still for a moment decays the measured speed and flips
-    ; the overlay to the fine target, which is how a 1/3 window in its
-    ; own band shrinks to 1/6 and a fast re-drag grows it back.
+    ; Moving at all — fast, slow, or just a nudge — means the coarse
+    ; slot by default (a whole 1/3 band on a portrait screen, a whole
+    ; 1/2 on a landscape one): a direct drag always lands there. Only
+    ; really stopping switches to the fine half of the band under the
+    ; cursor (1/6 portrait, 1/4 landscape): the cursor held within a
+    ; few px for dwell_ms. Moving again switches straight back, and
+    ; the overlay shows the change live — which is how a 1/3 window in
+    ; its own band shrinks to 1/6 (stop) and grows back (drag on).
     gDragHist.Push({x: mx, y: my, t: A_TickCount})
-    while (gDragHist.Length > 1 && A_TickCount - gDragHist[1].t > 600)
+    while (gDragHist.Length > 1 && A_TickCount - gDragHist[1].t > 2000)
         gDragHist.RemoveAt(1)
-    speed := DragSpeedFromSamples(gDragHist)
-    nudge := (Abs(mx - gDragStartX) + Abs(my - gDragStartY) < 180)
-    slow := (speed < gDragSlowSpeed || nudge)
+    dwell := DragDwellReached(gDragHist, gDragDwellMs)
     found := 0, bestDist := 0
     gDragSplitHwnd := 0, gDragSplitRect := 0
     if (grid != "") {
@@ -2693,12 +2693,12 @@ DragWatch() {
             hovered := cell
             break
         }
-        ; Slow/small drag: aim at the fine half of the coarse band under
-        ; the cursor (1/6 on portrait, 1/4 on landscape). The dragged
-        ; window itself is excluded from occ, so re-dragging a 1/3
-        ; window slowly inside its own band shrinks it to 1/6, and a
-        ; fast re-drag (slow=false) takes the whole band again.
-        if (slow && hovered) {
+        ; Stopped (dwell) drag: aim at the fine half of the coarse band
+        ; under the cursor (1/6 on portrait, 1/4 on landscape). The
+        ; dragged window itself is excluded from occ, so stopping
+        ; inside its own band shrinks a 1/3 window to 1/6, and moving
+        ; again (dwell=false) takes the whole band back.
+        if (dwell && hovered) {
             rungs := LadderRungs(wa)
             if (rungs.Length >= 2) {
                 st := SlowDragTarget(GridCells(rungs[2], wa), GridCells(rungs[1], wa), occ, mx, my)
@@ -2773,29 +2773,30 @@ DragTargetFor(cell, occ, mx, my) {
 }
 
 
-; Recent cursor speed in px/s from drag samples {x, y, t}: only samples
-; within the last 250 ms count, so holding still to aim decays the speed
-; to ~0 and a flick reads high even if it ended moments ago.
-DragSpeedFromSamples(samples) {
+; Has the cursor really stopped? True when every sample for the last
+; dwellMs stayed within radius px of the newest position. Any movement
+; beyond the radius — fast or slow creep — resets the run, so a direct
+; drag never reads as stopped, and stopping after a move starts a
+; fresh dwell at the new spot.
+DragDwellReached(samples, dwellMs, radius := 12) {
     if (samples.Length < 2)
-        return 0
+        return false
     last := samples[samples.Length]
-    first := last
-    for s in samples {
-        if (last.t - s.t <= 250) {
-            first := s
+    t0 := last.t
+    i := samples.Length
+    while (i >= 1) {
+        s := samples[i]
+        dx := s.x - last.x, dy := s.y - last.y
+        if (dx * dx + dy * dy > radius * radius)
             break
-        }
+        t0 := s.t
+        i -= 1
     }
-    dt := last.t - first.t
-    if (dt <= 0)
-        return 0
-    dx := last.x - first.x, dy := last.y - first.y
-    return Sqrt(dx * dx + dy * dy) * 1000.0 / dt
+    return (last.t - t0) >= dwellMs
 }
 
 
-; Slow-drag target: the fine half of the coarse band under the cursor.
+; Stopped-drag target: the fine half of the coarse band under the cursor.
 ; Free half: take it. Half taken but the other half of the band free:
 ; take the other half (never split a window that only owns its half).
 ; Both halves taken: split the band owner when one window owns the
