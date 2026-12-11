@@ -240,6 +240,7 @@ The AHK launcher is a GUI program, so a shell that waits for it needs `Start-Pro
 - **v1.0.3** — a maximized window stays maximized, a window you resize keeps your size, a drag to the top keeps the maximize. Done.
 - **v1.0.4** — leftover space is filled as a region, apps that arrange themselves are left alone, spawned windows stay with their app. Done.
 - **v1.0.5** — audit fixes: region merge never swallows an occupied cell, group tabs and the watchdog no longer wedge, paused means paused for drags, hand-resized windows are left alone, restore follows the window's current monitor, the tray toggles once per click, and the build fails loudly instead of shipping a broken single file. Done.
+- **v1.0.6** — drag sizing by stopping: a direct drag always takes the whole band (1/3 portrait, 1/2 landscape), really stopping mid-drag takes the fine half (1/6 / 1/4), and dropping on a covered half splits the band-spanning owner so a half-window can grow back to a full band. Done.
 - **later** — per-group persistence across restarts, drag-to-reorder tabs, per-monitor snap-style presets, experimental shell-surface following (Start/search).
 
 ## Origin
