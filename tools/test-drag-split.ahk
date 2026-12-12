@@ -182,6 +182,17 @@ t := DragTargetFor(fineRight, occSpan, 2900, 1400)
 Check(t && t.splitHwnd = 61 && t.cell.l = 2560 && t.cell.r = 3280,
     "dropping on the left side of the covered band takes the left half")
 
+; --- unshrinkable partners and sliver results --------------------------
+waF := {left: 2560, top: 155, right: 4000, bottom: 2667}
+Check(DragOwnerUnshrinkable({hwnd: 424242, l: 2560, t: 155, r: 4000, b: 2667}, waF),
+    "a monitor-covering (fullscreen) window cannot be halved")
+Check(!DragOwnerUnshrinkable({hwnd: 424242, l: 2560, t: 155, r: 4000, b: 992}, waF),
+    "a one-third window can be halved")
+Check(DragResultTooSmall({l: 0, t: 0, r: 320, b: 1528}),
+    "a 320px drag result is a sliver")
+Check(!DragResultTooSmall({l: 0, t: 0, r: 400, b: 1528}),
+    "a 400px drag result still splits (partner gives up space)")
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-drag-split.txt")
 ExitApp(fail ? 1 : 0)

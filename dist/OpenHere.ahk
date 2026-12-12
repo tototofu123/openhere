@@ -2804,8 +2804,6 @@ DragTargetFor(cell, occ, mx, my) {
         cellArea := (cell.r - cell.l) * (cell.b - cell.t)
         best := 0, bestArea := 0
         for w in occ {
-            if (DllCall("IsWindow", "ptr", w.hwnd, "int") && WinGetMinMax(w.hwnd) = 1)
-                continue
             ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
             orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
             if (orr <= ol || ob <= ot)
@@ -2896,12 +2894,6 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
 FindDragSplit(cell, occ, mx, my) {
     target := 0
     for w in occ {
-        ; A maximized window cannot be halved: SetWindowPos on it is
-        ; ignored, so splitting against it squeezed the dropped window
-        ; into a 320px sliver at the screen edge (the Explorer strip).
-        ; Same guard the automatic split uses in FindSplitTarget.
-        if (DllCall("IsWindow", "ptr", w.hwnd, "int") && WinGetMinMax(w.hwnd) = 1)
-            continue
         if (Abs(w.l - cell.l) <= 8 && Abs(w.t - cell.t) <= 8
             && Abs(w.r - cell.r) <= 8 && Abs(w.b - cell.b) <= 8) {
             target := w
@@ -2961,6 +2953,30 @@ HideDragOverlay() {
 }
 
 
+; Can this window actually be halved? Maximized windows ignore
+; SetWindowPos resizing, and a fullscreen/monitor-covering window
+; (WinGetMinMax=0 in F11) refuses to shrink too — splitting against
+; either squeezed the dropped window into a 320px stick at the edge.
+DragOwnerUnshrinkable(w, wa) {
+    if (DllCall("IsWindow", "ptr", w.hwnd, "int") && WinGetMinMax(w.hwnd) = 1)
+        return true
+    if (wa && (wa.right - wa.left) * (wa.bottom - wa.top) > 0) {
+        if ((w.r - w.l) * (w.b - w.t) >= 0.95 * (wa.right - wa.left) * (wa.bottom - wa.top))
+            return true
+    }
+    return false
+}
+
+
+; A drag-split result below this is a sliver, not a slot: the partner's
+; minimum size ate the newcomer's share. The automatic path uses the
+; stricter SplitSpotTooSmall; a deliberate drop keeps more room (the
+; live-tested 400px partner-gives-up-space case must still split).
+DragResultTooSmall(cell) {
+    return ((cell.r - cell.l) < 400 || (cell.b - cell.t) < 300)
+}
+
+
 FinishDrag() {
     global gDragHwnd, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragSplitHwnd, gDragSplitRect, gSplitAt, gMaxState, gEnabled
     if !gEnabled {
@@ -2986,23 +3002,55 @@ FinishDrag() {
         } else if (gDragSplitHwnd && IsObject(gDragSplitRect)
             && DllCall("IsWindow", "ptr", gDragSplitHwnd)) {
             keep := gDragSplitRect
-            FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
-            TrackPlacement(gDragSplitHwnd, gDragMon, keep)
-            TrackPlacement(hwnd, gDragMon, cell)
-            MarkPlaced(gDragSplitHwnd, gDragMon, keep)
-            MarkPlaced(hwnd, gDragMon, cell)
-            ; The owner gave up half its slot and the dropped window has
-            ; just found its place. Hold both briefly, or an app that
-            ; restores its own size undoes the split right away. Apps that
-            ; arrange themselves (Task Manager) are never held, even here.
-            if !IsSelfManagingProc(WinGetProcessName(gDragSplitHwnd))
-                ScheduleReassert(gDragSplitHwnd, gDragMon, 2, keep, 2)
-            if !IsSelfManagingProc(WinGetProcessName(hwnd))
-                ScheduleReassert(hwnd, gDragMon, 2, cell, 2)
-            gSplitAt[gDragSplitHwnd] := A_TickCount
-            Log("drag: split " gDragSplitHwnd " with " hwnd
-                " -> " keep.l "," keep.t "->" keep.r "," keep.b
-                " / " cell.l "," cell.t "->" cell.r "," cell.b)
+            spotWant := {l: cell.l, t: cell.t, r: cell.r, b: cell.b}
+            origPartner := {hwnd: gDragSplitHwnd,
+                            l: Min(keep.l, spotWant.l), t: Min(keep.t, spotWant.t),
+                            r: Max(keep.r, spotWant.r), b: Max(keep.b, spotWant.b)}
+            waD := MonitorWorkArea(gDragMon)
+            viable := !DragOwnerUnshrinkable(origPartner, waD)
+            if viable {
+                FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
+                if (DragResultTooSmall(cell) || DragOwnerUnshrinkable(origPartner, waD)) {
+                    ; The partner's minimum size (or a mid-drag maximize)
+                    ; squeezed the dropped window to a sliver. Give the
+                    ; partner its whole slot back and occupy the intended
+                    ; half over it instead of shipping a stick.
+                    SetWindowPosRect(gDragSplitHwnd, origPartner.l, origPartner.t,
+                        origPartner.r - origPartner.l, origPartner.b - origPartner.t)
+                    TrackPlacement(gDragSplitHwnd, gDragMon, origPartner)
+                    MarkPlaced(gDragSplitHwnd, gDragMon, origPartner)
+                    viable := false
+                }
+            }
+            if viable {
+                TrackPlacement(gDragSplitHwnd, gDragMon, keep)
+                TrackPlacement(hwnd, gDragMon, cell)
+                MarkPlaced(gDragSplitHwnd, gDragMon, keep)
+                MarkPlaced(hwnd, gDragMon, cell)
+                ; The owner gave up half its slot and the dropped window has
+                ; just found its place. Hold both briefly, or an app that
+                ; restores its own size undoes the split right away. Apps that
+                ; arrange themselves (Task Manager) are never held, even here.
+                if !IsSelfManagingProc(WinGetProcessName(gDragSplitHwnd))
+                    ScheduleReassert(gDragSplitHwnd, gDragMon, 2, keep, 2)
+                if !IsSelfManagingProc(WinGetProcessName(hwnd))
+                    ScheduleReassert(hwnd, gDragMon, 2, cell, 2)
+                gSplitAt[gDragSplitHwnd] := A_TickCount
+                Log("drag: split " gDragSplitHwnd " with " hwnd
+                    " -> " keep.l "," keep.t "->" keep.r "," keep.b
+                    " / " cell.l "," cell.t "->" cell.r "," cell.b)
+            } else {
+                ; Partner cannot halve (maximized/fullscreen) or its
+                ; minimum would sliver us: leave it untouched and occupy
+                ; the intended half over it at full intended size.
+                SetWindowPosRect(hwnd, spotWant.l, spotWant.t,
+                    spotWant.r - spotWant.l, spotWant.b - spotWant.t)
+                TrackPlacement(hwnd, gDragMon, spotWant)
+                MarkPlaced(hwnd, gDragMon, spotWant)
+                if !IsSelfManagingProc(WinGetProcessName(hwnd))
+                    ScheduleReassert(hwnd, gDragMon, 1, spotWant, 2)
+                Log("drag: " hwnd " occupies half over unshrinkable " gDragSplitHwnd " (no split)")
+            }
         } else {
             SetWindowPosRect(hwnd, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
             TrackPlacement(hwnd, gDragMon, cell)
