@@ -177,9 +177,22 @@ WatchUserShapeNow() {
     }
     ; The window being resized also takes the foreground, even when the
     ; cursor sits on its invisible border and WindowFromPoint misses it.
+    ; But foreground alone is not evidence: an app resizing itself while
+    ; the user merely holds the button down elsewhere (selecting text)
+    ; must not be recorded as a user resize. Require the cursor at the
+    ; foreground window's frame (with resize-border slack).
     fg := DllCall("GetForegroundWindow", "ptr")
-    if (fg && fg != A_ScriptHwnd)
-        CheckUserShape(fg)
+    if (fg && fg != A_ScriptHwnd) {
+        rcF := VisibleRect(fg)
+        if (PointNearRect(pt.x, pt.y, rcF, 12))
+            CheckUserShape(fg)
+    }
+}
+
+
+PointNearRect(x, y, rc, pad) {
+    return (x >= rc.left - pad && x <= rc.right + pad
+        && y >= rc.top - pad && y <= rc.bottom + pad)
 }
 
 
@@ -437,7 +450,7 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
             ; the overlap so the two still fit inside the original slot.
             origT := {l: target.l, t: target.t, r: target.r, b: target.b}
             FitSplitPair(target.hwnd, keep, hwnd, spot)
-            if (SplitSpotTooSmall(spot, wa)) {
+            if (SplitSpotTooSmall(spot, wa) || SplitSpotTooSmall(keep, wa)) {
                 ; The partner's minimum squeezed the newcomer into a
                 ; sliver. Give the partner its slot back and place the
                 ; newcomer small instead of shipping an unusable strip
@@ -445,6 +458,8 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
                 SetWindowPosRect(target.hwnd, origT.l, origT.t, origT.r - origT.l, origT.b - origT.t)
                 TrackPlacement(target.hwnd, targetMon, origT)
                 MarkPlaced(target.hwnd, targetMon, origT)
+                if (gSplitAt.Has(target.hwnd))
+                    gSplitAt.Delete(target.hwnd)   ; no split happened after all
                 spot2 := FindSmallSpot(wa, occAll)
                 SetWindowPosRect(hwnd, spot2.l, spot2.t, spot2.r - spot2.l, spot2.b - spot2.t, false)
                 Log("crowded — split squeezed newcomer to a sliver; restored partner, small fallback at " spot2.l "," spot2.t)
@@ -521,25 +536,30 @@ ScheduleReassert(hwnd, targetMon, attempt, desired, checks := 3) {
 
 ; deferred work runs from one persistent watchdog timer — one-shot
 ; SetTimer closures proved unreliable when created inside hook callbacks
-QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 400, checks := 0) {
+QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 400, checks := 0, pid := 0) {
     global gPending
     for item in gPending {
         if (item.hwnd = hwnd && item.kind = kind) {
             ; Already queued: refresh the parameters instead of dropping
             ; the new attempt/delay. Silently discarding them froze
             ; whichever retry chain landed first and could exhaust it.
+            ; Exception: a retry chain's attempt never goes DOWN — a
+            ; fresh hook SHOW re-queuing attempt 1 must not postpone
+            ; exhaustion (and the seen-mark release) forever.
             item.mon := targetMon
-            item.attempt := attempt
+            item.attempt := (kind = "retry") ? Max(item.attempt, attempt) : attempt
             item.desired := desired
             item.delay := delay
             item.checks := checks
+            if (pid)
+                item.pid := pid
             item.at := A_TickCount
             return
         }
     }
     gPending.Push({hwnd: hwnd, kind: kind, at: A_TickCount, delay: delay,
                    mon: targetMon, attempt: attempt, desired: desired,
-                   checks: checks})
+                   checks: checks, pid: pid})
 }
 
 
@@ -589,6 +609,18 @@ HoldBlockedReason(hwnd, desired, mm := -99, mouseDown := -1) {
     if (mouseDown)
         return "user is dragging"
     return ""
+}
+
+
+; The app keeps its own geometry (a minimum size larger than its slot):
+; remember the shape it actually took so tidy/restore stop fighting it
+; forever. Conversion: VisibleRect uses left/top/right/bottom, tracked
+; desired rects use l/t/r/b.
+AcceptActualGeometry(hwnd, mon) {
+    rc := VisibleRect(hwnd)
+    actual := {l: rc.left, t: rc.top, r: rc.right, b: rc.bottom}
+    TrackPlacement(hwnd, mon, actual)
+    MarkPlaced(hwnd, mon, actual)
 }
 
 
@@ -643,6 +675,8 @@ Reassert(hwnd, targetMon, attempt, desired, checks := 1) {
     if (attempt <= 0) {
         Log("app keeps its own geometry for " hwnd
             " (" WinGetProcessName(hwnd) "); letting it have it")
+        if (desired != "")
+            AcceptActualGeometry(hwnd, targetMon)
         return
     }
     Log("app undid the placement; re-asserting " hwnd " ("
@@ -669,7 +703,7 @@ Reassert(hwnd, targetMon, attempt, desired, checks := 1) {
 ; The decision itself
 ; ------------------------------------------------------------
 HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
-    global gSeen, gRules, gEnabled, gPlacement, gPlaceAt
+    global gSeen, gRules, gEnabled, gPlacement, gPlaceAt, gTransientCycles
 
     ; A browser can fire several SHOW events for one window (tabs, popups,
     ; translate bubbles). Re-placing on each one is the visible "bouncing and
@@ -688,13 +722,14 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     }
 
     ; A window that already existed at startup is the user's, exactly
-    ; where they had it. The sweep already respects that via gSeen, but
-    ; the hook bypasses the seen check — and a pre-existing window fires
-    ; SHOW again when restored from the taskbar, which in snap mode used
-    ; to yank it into a free cell. Warmup-seen + never placed by us =
-    ; leave it alone. (A manual drag or snap marks it placed, which the
-    ; AlreadyPlaced check above wins over this gate.)
-    if (fromHook && IsWarmupWindow(hwnd)) {
+    ; where they had it. The sweep respects that via gSeen, but the hook
+    ; bypasses the seen check — and a pre-existing window fires SHOW
+    ; again when restored from the taskbar, which in snap mode used to
+    ; yank it into a free cell. Warmup-seen + never placed by us =
+    ; leave it alone, on EVERY entry path (hook, sweep, anything but a
+    ; retry, which only exists past this gate). (A manual drag or snap
+    ; marks it placed, which the AlreadyPlaced check above wins over.)
+    if (!isRetry && IsWarmupWindow(hwnd)) {
         Log("window " hwnd " existed at startup; leaving it where it is")
         return
     }
@@ -720,9 +755,17 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         if (retryAttempt < 4)
             QueueDeferred(hwnd, "retry", 0, retryAttempt + 1, "", 400 * 2 ** (retryAttempt + 1))
         else {
-            if (gSeen.Has(hwnd))
-                gSeen.Delete(hwnd)
-            Log("window " hwnd " still in a birth state after retries; releasing its seen-mark for the sweep")
+            ; Cap the release cycles: a legitimately tiny window would
+            ; otherwise loop seen -> retries -> release -> sweep forever.
+            cycles := (gTransientCycles.Has(hwnd) ? gTransientCycles[hwnd] : 0) + 1
+            gTransientCycles[hwnd] := cycles
+            if (cycles <= 3) {
+                if (gSeen.Has(hwnd))
+                    gSeen.Delete(hwnd)
+                Log("window " hwnd " still in a birth state after retries; releasing its seen-mark for the sweep (cycle " cycles ")")
+            } else {
+                Log("window " hwnd " still in a birth state after retries; keeping seen-mark (cycle cap reached)")
+            }
         }
         return
     }
@@ -816,7 +859,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         ; symptom. This path used to return before reaching the normal
         ; activation below.
         if gActivateOnMove && !wasOnTarget
-            QueueDeferred(hwnd, "activate",,,, 350)
+            QueueDeferred(hwnd, "activate",,,, 350, 0, WindowPid(hwnd))
         return
     }
     Log("new window " hwnd " (" proc " / " WinGetClass(hwnd) ") rule=" rule)
@@ -857,19 +900,22 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         ; Doing it for every placement sends a Win+Shift+Arrow round trip —
         ; that visibly bounces windows, especially browser popups and tabs.
         if (desired != "" && gActivateOnMove && !wasOnTarget)
-            QueueDeferred(hwnd, "activate",,,, 350)
+            QueueDeferred(hwnd, "activate",,,, 350, 0, WindowPid(hwnd))
     }
 }
 
 
 PruneSeen() {
-    global gSeen, gPlaceAt
+    global gSeen, gPlaceAt, gTransientCycles
     for hwnd in gSeen.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gSeen.Delete(hwnd)
     for hwnd, at in gPlaceAt.Clone()
         if (!DllCall("IsWindow", "ptr", hwnd) || A_TickCount - at > 60000)
             gPlaceAt.Delete(hwnd)
+    for hwnd in gTransientCycles.Clone()
+        if !DllCall("IsWindow", "ptr", hwnd)
+            gTransientCycles.Delete(hwnd)
 }
 
 
@@ -938,6 +984,24 @@ OnWinShow(hHook, event, hwnd, idObject, idChild, eventThread, eventTime) {
 }
 
 
+; A destroyed window's verdicts die with it, so a recycled handle can
+; never inherit a dead window's warmup/seen state (pid checks alone
+; miss same-process reuse).
+OnWinDestroy(hHook, event, hwnd, idObject, idChild, eventThread, eventTime) {
+    global gSeen, gWarmupSeen, gTransientCycles
+    if (idObject != 0 || idChild != 0)
+        return
+    try {
+        if (gWarmupSeen.Has(hwnd))
+            gWarmupSeen.Delete(hwnd)
+        if (gSeen.Has(hwnd))
+            gSeen.Delete(hwnd)
+        if (gTransientCycles.Has(hwnd))
+            gTransientCycles.Delete(hwnd)
+    }
+}
+
+
 Watchdog() {
     global gPending, gLastActive, gDragActive
     try MaintainGroups()
@@ -999,7 +1063,7 @@ Watchdog() {
             } else if (item.kind = "hotkeys") {
                 RegisterHotkeys(item.attempt)
             } else if (item.kind = "activate") {
-                ActivateForTaskbar(item.hwnd)
+                ActivateForTaskbar(item.hwnd, item.at, item.HasOwnProp("pid") ? item.pid : 0)
             } else {
                 Reassert(item.hwnd, item.mon, item.attempt, item.desired, item.checks)
             }

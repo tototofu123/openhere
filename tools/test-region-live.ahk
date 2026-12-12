@@ -30,7 +30,7 @@ RestoreWatch() {
 }
 RePlaceRestored(hwnd, mon) {
 }
-ActivateForTaskbar(hwnd) {
+ActivateForTaskbar(hwnd, queuedAt := 0, expectPid := 0) {
 }
 IsSelfManagingProc(proc) => false
 IsSpawnAppProc(proc) => false
@@ -57,24 +57,26 @@ Near(a, b, tol := 3) => (Abs(a - b) <= tol)
 gPlacement := "snap"
 Say("start")
 
-; --- find the portrait screen -------------------------------------
-portrait := 0
+; --- candidate screens: portrait first, then the rest ----------------
+; The region check needs a screen with free space. Trying only the
+; portrait made it skip (exit 2) whenever that screen was full, which
+; is most of the time on a working machine — so scan every monitor and
+; use the first one that actually has a free region.
+cands := []
 for m in MonitorList() {
-    wa := MonitorWorkArea(m)
-    if ((wa.right - wa.left) < (wa.bottom - wa.top)) {
-        portrait := m
-        break
-    }
+    waM := MonitorWorkArea(m)
+    if ((waM.right - waM.left) < (waM.bottom - waM.top))
+        cands.InsertAt(1, m)
+    else
+        cands.Push(m)
 }
-if !portrait {
-    Say("SKIP no portrait screen on this machine")
+if !cands.Length {
+    Say("SKIP no monitors found")
     FileAppend(out, A_Temp "\oh-test-region-live.txt", "UTF-8")
     ExitApp(2)
 }
-wa := MonitorWorkArea(portrait)
-w := wa.right - wa.left, h := wa.bottom - wa.top
-half := w // 2
-row := Round(h / 3)
+chosen := cands[1]
+wa := MonitorWorkArea(chosen)
 
 guis := []
 MakeWin(title, l, t, r, b) {
@@ -95,25 +97,38 @@ MakeWin(title, l, t, r, b) {
 w4 := MakeWin("newcomer", wa.left + 40, wa.top + 40, wa.left + 340, wa.top + 240)
 Sleep(700)
 
-occ := CollectOccupied(portrait, w4, wa)
-grid := DetectGrid(occ, wa)
-Say("grid=" GridName(grid) " occupied=" occ.Length)
+; Scan candidates (portrait first) for one with a free region. The
+; newcomer counts as an obstacle on its home screen only via exclude;
+; MoveToMonitor below moves it to the chosen screen for real.
+occ := [], grid := "", regions := []
+for cand in cands {
+    waC := MonitorWorkArea(cand)
+    occC := CollectOccupied(cand, w4, waC)
+    gridC := DetectGrid(occC, waC)
+    regionsC := (gridC = "") ? [] : FreeRegions(GridCells(gridC, waC), occC, GridAllowsMerge(gridC, waC))
+    Say("candidate " Hex(cand) " grid=" GridName(gridC) " regions=" regionsC.Length)
+    if (regionsC.Length) {
+        chosen := cand
+        wa := waC
+        occ := occC
+        grid := gridC
+        regions := regionsC
+        break
+    }
+}
+Say("chosen=" Hex(chosen) " grid=" GridName(grid) " occupied=" occ.Length)
 for o in occ
     Say("  occupied " o.hwnd " " WinGetClass(o.hwnd) " " o.l "," o.t "->" o.r "," o.b
         " solid=" o.solid)
-
-; The same free space the placement sees: the first free region.
-regions := FreeRegions(GridCells(grid, wa), occ, GridAllowsMerge(grid, wa))
 if (!regions.Length) {
-    ; the screen is full right now (other apps are on it) — the split
-    ; path takes over and there is no free region to check. Report it as
-    ; a skip (exit 2), not a pass: nothing was proven about regions.
-    Say("SKIP the screen has no free space right now")
-    fail += 0
+    ; Every screen is full right now (other apps are on them) — the
+    ; split path takes over and there is no free region to check.
+    ; Report it as a skip (exit 2), not a pass: nothing was proven.
+    Say("SKIP no screen has free space right now")
     skipped := true
 } else {
     want := regions[1]
-    desired := MoveToMonitor(w4, portrait)
+    desired := MoveToMonitor(w4, chosen)
     Check(IsObject(desired), "the newcomer got a slot")
     if IsObject(desired) {
         Check(Near(desired.l, want.l) && Near(desired.t, want.t)
@@ -135,7 +150,8 @@ if (!regions.Length) {
 w5 := MakeWin("spawn", wa.left + 60, wa.top + 60, wa.left + 360, wa.top + 260)
 Sleep(400)
 mon := InstanceWindowMonitor(w5)
-Check(mon = portrait, "a spawned window stays on the screen of the app's other window")
+homeMon := MonitorFromHwnd(w4)
+Check(mon = homeMon, "a spawned window stays on the screen of the app's other window")
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-region-live.txt", "UTF-8")
 for g in guis

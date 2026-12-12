@@ -29,7 +29,7 @@ RestoreWatch() {
 }
 RePlaceRestored(hwnd, mon) {
 }
-ActivateForTaskbar(hwnd) {
+ActivateForTaskbar(hwnd, queuedAt := 0, expectPid := 0) {
 }
 gSelfManage := Map()
 IsSelfManagingProc(proc) {
@@ -221,6 +221,26 @@ gSeen.Delete(th)
 HandleWindow(th, false, false, 4)
 Check(!gSeen.Has(th), "the seen-mark is released when the retry chain exhausts")
 try tg.Destroy()
+
+; --- user-shape attribution needs the cursor at the frame -------------
+rcNear := {left: 100, top: 100, right: 400, bottom: 300}
+Check(PointNearRect(250, 100, rcNear, 12), "cursor on the title strip is at the frame")
+Check(PointNearRect(92, 200, rcNear, 12), "cursor on the invisible resize border is at the frame")
+Check(!PointNearRect(50, 200, rcNear, 12), "cursor away from the window is not at its frame")
+
+; --- an app that keeps its own geometry is remembered, not fought -----
+ag := Gui()
+ag.Add("Text",, "actual")
+ag.Show("x300 y300 w500 h350")
+Sleep(250)
+ah := ag.Hwnd
+gPlaced := Map()
+MarkPlaced(ah, 1, {l: 0, t: 0, r: 100, b: 100})
+AcceptActualGeometry(ah, 1)
+arc := VisibleRect(ah)
+Check(gPlaced.Has(ah) && gPlaced[ah].desired.r = arc.right && gPlaced[ah].desired.b = arc.bottom,
+    "the shape the app actually kept replaces the slot we wanted")
+try ag.Destroy()
 
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-bounce.txt")

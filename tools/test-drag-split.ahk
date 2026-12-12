@@ -11,7 +11,7 @@ Log(text) {
 }
 TrackPlacement(hwnd, mon, spot) {
 }
-QueueDeferred(hwnd, kind, mon := 0, attempt := 0, arg := "", wait := 0) {
+QueueDeferred(hwnd, kind, mon := 0, attempt := 0, arg := "", wait := 0, checks := 0, pid := 0) {
 }
 ; the drag module now remembers the placement and holds it briefly
 MarkPlaced(hwnd, mon, desired) {
@@ -192,6 +192,26 @@ Check(DragResultTooSmall({l: 0, t: 0, r: 320, b: 1528}),
     "a 320px drag result is a sliver")
 Check(!DragResultTooSmall({l: 0, t: 0, r: 400, b: 1528}),
     "a 400px drag result still splits (partner gives up space)")
+
+; --- covered cell with two half owners: the cursor's half wins --------
+bandTop := {l: 2560, t: 155, r: 4000, b: 992}
+occHalves := [{hwnd: 72, l: 3280, t: 155, r: 4000, b: 992, solid: true},
+              {hwnd: 71, l: 2560, t: 155, r: 3280, b: 992, solid: true}]
+t := DragTargetFor(bandTop, occHalves, 2900, 500, waP2)
+Check(t && t.splitHwnd = 71 && t.cell.l = 2560 && t.cell.r = 3280,
+    "cursor in the left half splits the left half's owner, not z-order first")
+t := DragTargetFor(bandTop, occHalves, 3600, 500, waP2)
+Check(t && t.splitHwnd = 72 && t.cell.l = 3280,
+    "cursor in the right half splits the right half's owner")
+
+; --- monitor-covering owner: occupy the hovered cell, split nothing ----
+occFull := [{hwnd: 73, l: 2560, t: 155, r: 4000, b: 2667, solid: true}]
+t := DragTargetFor(bandTop, occFull, 2900, 500, waP2)
+Check(t && t.splitHwnd = 0 && t.cell.l = 2560 && t.cell.t = 155 && t.cell.b = 992,
+    "dropping on a fullscreen window occupies the hovered cell without splitting")
+st := SlowDragTarget(fineP, coarseP, occFull, 2900, 500, waP2)
+Check(st && st.splitHwnd = 0 && st.cell.l = 2560 && st.cell.r = 3280,
+    "stopped drop on a fullscreen window occupies its fine half")
 
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-drag-split.txt")

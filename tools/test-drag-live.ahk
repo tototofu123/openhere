@@ -25,7 +25,7 @@ Log(text) {
 }
 TrackPlacement(hwnd, mon, spot) {
 }
-QueueDeferred(hwnd, kind, mon := 0, attempt := 0, arg := "", wait := 0) {
+QueueDeferred(hwnd, kind, mon := 0, attempt := 0, arg := "", wait := 0, checks := 0, pid := 0) {
 }
 ; the drag module remembers the placement and holds it briefly
 MarkPlaced(hwnd, mon, desired) {

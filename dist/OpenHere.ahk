@@ -72,6 +72,7 @@ SHELL_PROCESSES := [
 ; ---- state
 gSeen := Map()          ; hwnd -> true (already handled)
 gWarmupSeen := Map()    ; hwnd -> {pid} for windows that existed at startup (never auto-placed)
+gTransientCycles := Map() ; hwnd -> birth-state retry cycles exhausted (seen-release cap)
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
 gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)
@@ -91,6 +92,7 @@ gRunAtStartup := true
 gDebug := false
 gLogPath := ""
 gHookCallback := 0      ; keep referenced or the hook dies
+gDestroyCallback := 0   ; same for the destroy hook
 gPending := []          ; deferred re-checks / re-asserts (watchdog queue)
 
 ; ---- live drag tracking (issues #2 and #3)
@@ -267,7 +269,7 @@ LoadConfig() {
     gActivateOnMove := IniReadOr(path, "general", "activate_on_move", "1") = "1"
     gRunAtStartup := IniReadOr(path, "general", "run_at_startup", "1") = "1"
     gAgentQuiet := IniReadOr(path, "agent", "quiet", "1") = "1"
-    try gDragDwellMs := Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))
+    try gDragDwellMs := Max(50, Min(1500, Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))))
     catch
         gDragDwellMs := 400
     gAgentProcs := []
@@ -458,6 +460,13 @@ PrimaryMonitor() {
         return MonitorFromHwnd(taskbar)
     mons := MonitorList()
     return mons.Length ? mons[1] : 0
+}
+
+
+WindowPid(hwnd) {
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+    return pid
 }
 
 
@@ -889,8 +898,10 @@ CollectOccupied(targetMon, excludeHwnd, wa) {
             }
         if shell
             continue
-        if (MonitorFromHwnd(hwnd) != targetMon)
-            continue
+        ; No home-monitor equality check: a window straddling two
+        ; monitors covers cells on THIS one too. Inclusion is decided
+        ; by the clipped overlap below (slivers under 40px or under 8%
+        ; of the work area are skipped there).
         rc := VisibleRect(hwnd)
         l := Max(rc.left, wa.left), t := Max(rc.top, wa.top)
         r := Min(rc.right, wa.right), b := Min(rc.bottom, wa.bottom)
@@ -1645,9 +1656,22 @@ WatchUserShapeNow() {
     }
     ; The window being resized also takes the foreground, even when the
     ; cursor sits on its invisible border and WindowFromPoint misses it.
+    ; But foreground alone is not evidence: an app resizing itself while
+    ; the user merely holds the button down elsewhere (selecting text)
+    ; must not be recorded as a user resize. Require the cursor at the
+    ; foreground window's frame (with resize-border slack).
     fg := DllCall("GetForegroundWindow", "ptr")
-    if (fg && fg != A_ScriptHwnd)
-        CheckUserShape(fg)
+    if (fg && fg != A_ScriptHwnd) {
+        rcF := VisibleRect(fg)
+        if (PointNearRect(pt.x, pt.y, rcF, 12))
+            CheckUserShape(fg)
+    }
+}
+
+
+PointNearRect(x, y, rc, pad) {
+    return (x >= rc.left - pad && x <= rc.right + pad
+        && y >= rc.top - pad && y <= rc.bottom + pad)
 }
 
 
@@ -1905,7 +1929,7 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
             ; the overlap so the two still fit inside the original slot.
             origT := {l: target.l, t: target.t, r: target.r, b: target.b}
             FitSplitPair(target.hwnd, keep, hwnd, spot)
-            if (SplitSpotTooSmall(spot, wa)) {
+            if (SplitSpotTooSmall(spot, wa) || SplitSpotTooSmall(keep, wa)) {
                 ; The partner's minimum squeezed the newcomer into a
                 ; sliver. Give the partner its slot back and place the
                 ; newcomer small instead of shipping an unusable strip
@@ -1913,6 +1937,8 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
                 SetWindowPosRect(target.hwnd, origT.l, origT.t, origT.r - origT.l, origT.b - origT.t)
                 TrackPlacement(target.hwnd, targetMon, origT)
                 MarkPlaced(target.hwnd, targetMon, origT)
+                if (gSplitAt.Has(target.hwnd))
+                    gSplitAt.Delete(target.hwnd)   ; no split happened after all
                 spot2 := FindSmallSpot(wa, occAll)
                 SetWindowPosRect(hwnd, spot2.l, spot2.t, spot2.r - spot2.l, spot2.b - spot2.t, false)
                 Log("crowded — split squeezed newcomer to a sliver; restored partner, small fallback at " spot2.l "," spot2.t)
@@ -1989,25 +2015,30 @@ ScheduleReassert(hwnd, targetMon, attempt, desired, checks := 3) {
 
 ; deferred work runs from one persistent watchdog timer — one-shot
 ; SetTimer closures proved unreliable when created inside hook callbacks
-QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 400, checks := 0) {
+QueueDeferred(hwnd, kind, targetMon := 0, attempt := 0, desired := "", delay := 400, checks := 0, pid := 0) {
     global gPending
     for item in gPending {
         if (item.hwnd = hwnd && item.kind = kind) {
             ; Already queued: refresh the parameters instead of dropping
             ; the new attempt/delay. Silently discarding them froze
             ; whichever retry chain landed first and could exhaust it.
+            ; Exception: a retry chain's attempt never goes DOWN — a
+            ; fresh hook SHOW re-queuing attempt 1 must not postpone
+            ; exhaustion (and the seen-mark release) forever.
             item.mon := targetMon
-            item.attempt := attempt
+            item.attempt := (kind = "retry") ? Max(item.attempt, attempt) : attempt
             item.desired := desired
             item.delay := delay
             item.checks := checks
+            if (pid)
+                item.pid := pid
             item.at := A_TickCount
             return
         }
     }
     gPending.Push({hwnd: hwnd, kind: kind, at: A_TickCount, delay: delay,
                    mon: targetMon, attempt: attempt, desired: desired,
-                   checks: checks})
+                   checks: checks, pid: pid})
 }
 
 
@@ -2057,6 +2088,18 @@ HoldBlockedReason(hwnd, desired, mm := -99, mouseDown := -1) {
     if (mouseDown)
         return "user is dragging"
     return ""
+}
+
+
+; The app keeps its own geometry (a minimum size larger than its slot):
+; remember the shape it actually took so tidy/restore stop fighting it
+; forever. Conversion: VisibleRect uses left/top/right/bottom, tracked
+; desired rects use l/t/r/b.
+AcceptActualGeometry(hwnd, mon) {
+    rc := VisibleRect(hwnd)
+    actual := {l: rc.left, t: rc.top, r: rc.right, b: rc.bottom}
+    TrackPlacement(hwnd, mon, actual)
+    MarkPlaced(hwnd, mon, actual)
 }
 
 
@@ -2111,6 +2154,8 @@ Reassert(hwnd, targetMon, attempt, desired, checks := 1) {
     if (attempt <= 0) {
         Log("app keeps its own geometry for " hwnd
             " (" WinGetProcessName(hwnd) "); letting it have it")
+        if (desired != "")
+            AcceptActualGeometry(hwnd, targetMon)
         return
     }
     Log("app undid the placement; re-asserting " hwnd " ("
@@ -2137,7 +2182,7 @@ Reassert(hwnd, targetMon, attempt, desired, checks := 1) {
 ; The decision itself
 ; ------------------------------------------------------------
 HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
-    global gSeen, gRules, gEnabled, gPlacement, gPlaceAt
+    global gSeen, gRules, gEnabled, gPlacement, gPlaceAt, gTransientCycles
 
     ; A browser can fire several SHOW events for one window (tabs, popups,
     ; translate bubbles). Re-placing on each one is the visible "bouncing and
@@ -2156,13 +2201,14 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
     }
 
     ; A window that already existed at startup is the user's, exactly
-    ; where they had it. The sweep already respects that via gSeen, but
-    ; the hook bypasses the seen check — and a pre-existing window fires
-    ; SHOW again when restored from the taskbar, which in snap mode used
-    ; to yank it into a free cell. Warmup-seen + never placed by us =
-    ; leave it alone. (A manual drag or snap marks it placed, which the
-    ; AlreadyPlaced check above wins over this gate.)
-    if (fromHook && IsWarmupWindow(hwnd)) {
+    ; where they had it. The sweep respects that via gSeen, but the hook
+    ; bypasses the seen check — and a pre-existing window fires SHOW
+    ; again when restored from the taskbar, which in snap mode used to
+    ; yank it into a free cell. Warmup-seen + never placed by us =
+    ; leave it alone, on EVERY entry path (hook, sweep, anything but a
+    ; retry, which only exists past this gate). (A manual drag or snap
+    ; marks it placed, which the AlreadyPlaced check above wins over.)
+    if (!isRetry && IsWarmupWindow(hwnd)) {
         Log("window " hwnd " existed at startup; leaving it where it is")
         return
     }
@@ -2188,9 +2234,17 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         if (retryAttempt < 4)
             QueueDeferred(hwnd, "retry", 0, retryAttempt + 1, "", 400 * 2 ** (retryAttempt + 1))
         else {
-            if (gSeen.Has(hwnd))
-                gSeen.Delete(hwnd)
-            Log("window " hwnd " still in a birth state after retries; releasing its seen-mark for the sweep")
+            ; Cap the release cycles: a legitimately tiny window would
+            ; otherwise loop seen -> retries -> release -> sweep forever.
+            cycles := (gTransientCycles.Has(hwnd) ? gTransientCycles[hwnd] : 0) + 1
+            gTransientCycles[hwnd] := cycles
+            if (cycles <= 3) {
+                if (gSeen.Has(hwnd))
+                    gSeen.Delete(hwnd)
+                Log("window " hwnd " still in a birth state after retries; releasing its seen-mark for the sweep (cycle " cycles ")")
+            } else {
+                Log("window " hwnd " still in a birth state after retries; keeping seen-mark (cycle cap reached)")
+            }
         }
         return
     }
@@ -2284,7 +2338,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         ; symptom. This path used to return before reaching the normal
         ; activation below.
         if gActivateOnMove && !wasOnTarget
-            QueueDeferred(hwnd, "activate",,,, 350)
+            QueueDeferred(hwnd, "activate",,,, 350, 0, WindowPid(hwnd))
         return
     }
     Log("new window " hwnd " (" proc " / " WinGetClass(hwnd) ") rule=" rule)
@@ -2325,19 +2379,22 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         ; Doing it for every placement sends a Win+Shift+Arrow round trip —
         ; that visibly bounces windows, especially browser popups and tabs.
         if (desired != "" && gActivateOnMove && !wasOnTarget)
-            QueueDeferred(hwnd, "activate",,,, 350)
+            QueueDeferred(hwnd, "activate",,,, 350, 0, WindowPid(hwnd))
     }
 }
 
 
 PruneSeen() {
-    global gSeen, gPlaceAt
+    global gSeen, gPlaceAt, gTransientCycles
     for hwnd in gSeen.Clone()
         if !DllCall("IsWindow", "ptr", hwnd)
             gSeen.Delete(hwnd)
     for hwnd, at in gPlaceAt.Clone()
         if (!DllCall("IsWindow", "ptr", hwnd) || A_TickCount - at > 60000)
             gPlaceAt.Delete(hwnd)
+    for hwnd in gTransientCycles.Clone()
+        if !DllCall("IsWindow", "ptr", hwnd)
+            gTransientCycles.Delete(hwnd)
 }
 
 
@@ -2406,6 +2463,24 @@ OnWinShow(hHook, event, hwnd, idObject, idChild, eventThread, eventTime) {
 }
 
 
+; A destroyed window's verdicts die with it, so a recycled handle can
+; never inherit a dead window's warmup/seen state (pid checks alone
+; miss same-process reuse).
+OnWinDestroy(hHook, event, hwnd, idObject, idChild, eventThread, eventTime) {
+    global gSeen, gWarmupSeen, gTransientCycles
+    if (idObject != 0 || idChild != 0)
+        return
+    try {
+        if (gWarmupSeen.Has(hwnd))
+            gWarmupSeen.Delete(hwnd)
+        if (gSeen.Has(hwnd))
+            gSeen.Delete(hwnd)
+        if (gTransientCycles.Has(hwnd))
+            gTransientCycles.Delete(hwnd)
+    }
+}
+
+
 Watchdog() {
     global gPending, gLastActive, gDragActive
     try MaintainGroups()
@@ -2467,7 +2542,7 @@ Watchdog() {
             } else if (item.kind = "hotkeys") {
                 RegisterHotkeys(item.attempt)
             } else if (item.kind = "activate") {
-                ActivateForTaskbar(item.hwnd)
+                ActivateForTaskbar(item.hwnd, item.at, item.HasOwnProp("pid") ? item.pid : 0)
             } else {
                 Reassert(item.hwnd, item.mon, item.attempt, item.desired, item.checks)
             }
@@ -2681,12 +2756,18 @@ DragWatch() {
         return
     }
     rc := WindowRect(gDragHwnd)
-    if (!gDragActive && (Abs(rc.left - gDragRect.left) > 6 || Abs(rc.top - gDragRect.top) > 6))
+    becameActive := false
+    if (!gDragActive && (Abs(rc.left - gDragRect.left) > 6 || Abs(rc.top - gDragRect.top) > 6)) {
         gDragActive := true
+        becameActive := true
+    }
     if !gDragActive
         return
 
     MouseGetPos &mx, &my
+    if becameActive
+        gDragHist := []   ; dwell clock starts at activation, not at the grab
+                          ; (a pause BEFORE moving must not read as a stop)
     mon := MonitorFromPointPacked(mx, my)
     wa := MonitorWorkArea(mon)
     occ := CollectOccupied(mon, gDragHwnd, wa)
@@ -2701,7 +2782,7 @@ DragWatch() {
     ; the overlay shows the change live — which is how a 1/3 window in
     ; its own band shrinks to 1/6 (stop) and grows back (drag on).
     gDragHist.Push({x: mx, y: my, t: A_TickCount})
-    while (gDragHist.Length > 1 && A_TickCount - gDragHist[1].t > 2000)
+    while (gDragHist.Length > 1 && A_TickCount - gDragHist[1].t > gDragDwellMs + 1500)
         gDragHist.RemoveAt(1)
     dwell := DragDwellReached(gDragHist, gDragDwellMs)
     found := 0, bestDist := 0
@@ -2727,7 +2808,7 @@ DragWatch() {
         if (dwell && hovered) {
             rungs := LadderRungs(wa)
             if (rungs.Length >= 2) {
-                st := SlowDragTarget(GridCells(rungs[2], wa), GridCells(rungs[1], wa), occ, mx, my)
+                st := SlowDragTarget(GridCells(rungs[2], wa), GridCells(rungs[1], wa), occ, mx, my, wa)
                 if st {
                     found := st.cell
                     gDragSplitHwnd := st.splitHwnd
@@ -2749,7 +2830,7 @@ DragWatch() {
                 if !found
                     found := hovered
             } else {
-                t := DragTargetFor(hovered, occ, mx, my)
+                t := DragTargetFor(hovered, occ, mx, my, wa)
                 if t {
                     found := t.cell
                     gDragSplitHwnd := t.splitHwnd
@@ -2796,26 +2877,48 @@ DragWatch() {
 ; found no exact match, no split was offered, and a half-window in the
 ; band could never grow back to the full band because the drop kept
 ; falling through to some other free region.
-DragTargetFor(cell, occ, mx, my) {
+; The occupied window covering a cell: prefer the one containing the
+; cursor (by largest overlap), else the largest overlap overall. A
+; cell covered by two half-windows must resolve to the cursor's half,
+; not whichever entry comes first in z-order.
+CoveringWindow(cell, occ, mx, my) {
+    best := 0, bestArea := 0, curBest := 0, curArea := 0
+    for w in occ {
+        ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
+        orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
+        if (orr <= ol || ob <= ot)
+            continue
+        a := (orr - ol) * (ob - ot)
+        if (a > bestArea) {
+            bestArea := a
+            best := w
+        }
+        if (mx >= ol && mx <= orr && my >= ot && my <= ob && a > curArea) {
+            curArea := a
+            curBest := w
+        }
+    }
+    return {w: curBest ? curBest : best, area: curBest ? curArea : bestArea, cur: curBest}
+}
+
+
+DragTargetFor(cell, occ, mx, my, wa := 0) {
     if !CellOccupied(cell, occ)
         return {cell: cell, splitHwnd: 0, splitRect: 0}
-    sd := FindDragSplit(cell, occ, mx, my)
+    sd := FindDragSplit(cell, occ, mx, my, wa)
     if !sd {
         cellArea := (cell.r - cell.l) * (cell.b - cell.t)
-        best := 0, bestArea := 0
-        for w in occ {
-            ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
-            orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
-            if (orr <= ol || ob <= ot)
-                continue
-            a := (orr - ol) * (ob - ot)
-            if (a > bestArea) {
-                bestArea := a
-                best := w
-            }
+        cov := CoveringWindow(cell, occ, mx, my)
+        pick := 0
+        if (cov.cur && cov.w)
+            pick := cov.w
+        else if (cov.w && cellArea > 0 && cov.area > 0.5 * cellArea)
+            pick := cov.w
+        if pick {
+            if (DragOwnerUnshrinkable(pick, wa))
+                return {cell: cell, splitHwnd: 0, splitRect: 0}   ; occupy over it
+            sd := FindDragSplit({l: pick.l, t: pick.t, r: pick.r, b: pick.b}, occ, mx, my, wa)
         }
-        if (best && cellArea > 0 && bestArea >= 0.5 * cellArea)
-            sd := FindDragSplit({l: best.l, t: best.t, r: best.r, b: best.b}, occ, mx, my)
     }
     if !sd
         return 0
@@ -2851,7 +2954,7 @@ DragDwellReached(samples, dwellMs, radius := 12) {
 ; take the other half (never split a window that only owns its half).
 ; Both halves taken: split the band owner when one window owns the
 ; whole band, else split the fine cell's owner — the usual drop split.
-SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
+SlowDragTarget(fineCells, coarseCells, occ, mx, my, wa := 0) {
     fine := 0, band := 0
     for c in fineCells {
         if (mx >= c.l && mx <= c.r && my >= c.t && my <= c.b) {
@@ -2869,6 +2972,9 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
     }
     if !CellOccupied(fine, occ)
         return {cell: fine, splitHwnd: 0, splitRect: 0}
+    cov := CoveringWindow(fine, occ, mx, my)
+    if (cov.w && DragOwnerUnshrinkable(cov.w, wa))
+        return {cell: fine, splitHwnd: 0, splitRect: 0}   ; occupy the fine half over it
     if band {
         for c in fineCells {
             if (c = fine)
@@ -2879,11 +2985,11 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
             if !CellOccupied(c, occ)
                 return {cell: c, splitHwnd: 0, splitRect: 0}
         }
-        t := DragTargetFor(band, occ, mx, my)
+        t := DragTargetFor(band, occ, mx, my, wa)
         if t
             return t
     }
-    return DragTargetFor(fine, occ, mx, my)
+    return DragTargetFor(fine, occ, mx, my, wa)
 }
 
 
@@ -2891,9 +2997,11 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
 ; window should take, plus the half its current owner keeps. Split along
 ; the longer edge, so a full-width row on a portrait monitor becomes two
 ; side-by-side windows. The cursor picks which side it lands on.
-FindDragSplit(cell, occ, mx, my) {
+FindDragSplit(cell, occ, mx, my, wa := 0) {
     target := 0
     for w in occ {
+        if (DragOwnerUnshrinkable(w, wa))
+            continue
         if (Abs(w.l - cell.l) <= 8 && Abs(w.t - cell.t) <= 8
             && Abs(w.r - cell.r) <= 8 && Abs(w.b - cell.b) <= 8) {
             target := w
@@ -2926,6 +3034,7 @@ FindDragSplit(cell, occ, mx, my) {
             keep := {l: cell.l, t: cell.t, r: cell.r, b: cell.t + half}
         }
     }
+    keep.pid := WindowPid(target.hwnd)   ; FinishDrag verifies the handle was not recycled
     return {hwnd: target.hwnd, spot: spot, keep: keep}
 }
 
@@ -2984,6 +3093,7 @@ FinishDrag() {
         return
     }
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
+      try {
         hwnd := gDragHwnd
         cell := gDragCell
         ; Drop the holds from the old placement first: they still point at
@@ -2996,6 +3106,13 @@ FinishDrag() {
             ; keep the slot it had, so a later restore comes back to it.
             st := gMaxState.Has(hwnd) ? gMaxState[hwnd] : ""
             slot := (st && IsObject(st.desired)) ? st.desired : cell
+            if ((!st || !IsObject(st.desired)) && gDragSplitHwnd && IsObject(gDragSplitRect)) {
+                ; Never record a split spot as a maximized window's restore
+                ; slot: it overlaps the partner's kept half. The whole
+                ; band is the coarsest honest fallback.
+                slot := {l: Min(gDragSplitRect.l, cell.l), t: Min(gDragSplitRect.t, cell.t),
+                         r: Max(gDragSplitRect.r, cell.r), b: Max(gDragSplitRect.b, cell.b)}
+            }
             TrackPlacement(hwnd, gDragMon, slot)
             MarkPlaced(hwnd, gDragMon, slot)
             Log("drag: " hwnd " was maximized by the drag; leaving it")
@@ -3007,10 +3124,16 @@ FinishDrag() {
                             l: Min(keep.l, spotWant.l), t: Min(keep.t, spotWant.t),
                             r: Max(keep.r, spotWant.r), b: Max(keep.b, spotWant.b)}
             waD := MonitorWorkArea(gDragMon)
-            viable := !DragOwnerUnshrinkable(origPartner, waD)
+            pidOK := !(keep.HasOwnProp("pid") && keep.pid && WindowPid(gDragSplitHwnd) != keep.pid)
+            viable := pidOK && !DragOwnerUnshrinkable(origPartner, waD)
             if viable {
                 FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
-                if (DragResultTooSmall(cell) || DragOwnerUnshrinkable(origPartner, waD)) {
+                live := VisibleRect(gDragSplitHwnd)
+                livePartner := {hwnd: gDragSplitHwnd,
+                                l: Max(live.left, waD.left), t: Max(live.top, waD.top),
+                                r: Min(live.right, waD.right), b: Min(live.bottom, waD.bottom)}
+                if (DragResultTooSmall(cell) || DragResultTooSmall(keep)
+                    || DragOwnerUnshrinkable(livePartner, waD)) {
                     ; The partner's minimum size (or a mid-drag maximize)
                     ; squeezed the dropped window to a sliver. Give the
                     ; partner its whole slot back and occupy the intended
@@ -3062,7 +3185,11 @@ FinishDrag() {
         ; Windows pins a taskbar button to the monitor where the drag started.
         ; SetWindowPos does not move it, so refresh after a cross-monitor drop.
         if (gDragStartMon && gDragStartMon != MonitorFromHwnd(hwnd))
-            QueueDeferred(hwnd, "activate",,,, 250)
+            QueueDeferred(hwnd, "activate",,,, 250, 0, WindowPid(hwnd))
+      } catch Error as err {
+        ; A partner dying mid-split must never strand the drag state.
+        Log("drag finish failed: " err.Message " in " err.What)
+      }
     }
     CancelDrag()
 }
@@ -3675,11 +3802,26 @@ MaintainGroups() {
 ; OpenHere — taskbar module
 ; Part of the v1.0.0 module split. See src/OpenHere.ahk.
 
-ActivateForTaskbar(hwnd) {
+ActivateForTaskbar(hwnd, queuedAt := 0, expectPid := 0) {
+    global gLastActive
     if !DllCall("IsWindow", "ptr", hwnd)
         return
+    if (expectPid && WindowPid(hwnd) != expectPid) {
+        Log("taskbar refresh skipped for " hwnd " (handle recycled since queueing)")
+        return
+    }
     if (WinGetMinMax(hwnd) = -1)
         return
+    if (queuedAt) {
+        ; The user deliberately switched to another window after this
+        ; refresh was queued (~350 ms after placement). Foregrounding
+        ; now would steal their focus for a taskbar-button cosmetic.
+        fgNow := DllCall("GetForegroundWindow", "ptr")
+        if (fgNow && fgNow != hwnd && gLastActive.Has(fgNow) && gLastActive[fgNow] > queuedAt) {
+            Log("taskbar refresh skipped for " hwnd " (user switched windows after queueing)")
+            return
+        }
+    }
     ; Even an already-active window can keep a stale taskbar button when it was
     ; moved across monitors with SWP_NOACTIVATE — so re-foreground it anyway.
     ; Windows pins a taskbar button to the monitor where the window was last
@@ -3799,6 +3941,14 @@ gHookHandle := DllCall("SetWinEventHook",
     "uint", WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS, "ptr")
 if !gHookHandle
     Log("SetWinEventHook FAILED — falling back is required (this should not happen)")
+gDestroyCallback := CallbackCreate(OnWinDestroy)
+gDestroyHandle := DllCall("SetWinEventHook",
+    "uint", 0x8001, "uint", 0x8001,   ; EVENT_OBJECT_DESTROY
+    "ptr", 0, "ptr", gDestroyCallback,
+    "uint", 0, "uint", 0,
+    "uint", WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS, "ptr")
+if !gDestroyHandle
+    Log("destroy hook FAILED — recycled handles rely on pid checks alone")
 Log("OpenHere running; hook=" Hex(gHookHandle) " ini=" ConfigPath())
 Log("main screen=" Hex(PrimaryMonitor()) " (the one with the primary taskbar)")
 

@@ -50,6 +50,7 @@ SHELL_PROCESSES := [
 ; ---- state
 gSeen := Map()          ; hwnd -> true (already handled)
 gWarmupSeen := Map()    ; hwnd -> {pid} for windows that existed at startup
+gTransientCycles := Map() ; hwnd -> birth-state retry cycles exhausted
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
 gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)

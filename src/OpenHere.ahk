@@ -72,6 +72,7 @@ SHELL_PROCESSES := [
 ; ---- state
 gSeen := Map()          ; hwnd -> true (already handled)
 gWarmupSeen := Map()    ; hwnd -> {pid} for windows that existed at startup (never auto-placed)
+gTransientCycles := Map() ; hwnd -> birth-state retry cycles exhausted (seen-release cap)
 gLastActive := Map()    ; hwnd -> tick of last time it was foreground
 gSplitAt := Map()       ; hwnd -> tick when it was last split (avoid splitting twice)
 gPlaceAt := Map()       ; hwnd -> tick of last placement (hook cooldown)
@@ -91,6 +92,7 @@ gRunAtStartup := true
 gDebug := false
 gLogPath := ""
 gHookCallback := 0      ; keep referenced or the hook dies
+gDestroyCallback := 0   ; same for the destroy hook
 gPending := []          ; deferred re-checks / re-asserts (watchdog queue)
 
 ; ---- live drag tracking (issues #2 and #3)
@@ -170,6 +172,14 @@ gHookHandle := DllCall("SetWinEventHook",
     "uint", WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS, "ptr")
 if !gHookHandle
     Log("SetWinEventHook FAILED — falling back is required (this should not happen)")
+gDestroyCallback := CallbackCreate(OnWinDestroy)
+gDestroyHandle := DllCall("SetWinEventHook",
+    "uint", 0x8001, "uint", 0x8001,   ; EVENT_OBJECT_DESTROY
+    "ptr", 0, "ptr", gDestroyCallback,
+    "uint", 0, "uint", 0,
+    "uint", WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS, "ptr")
+if !gDestroyHandle
+    Log("destroy hook FAILED — recycled handles rely on pid checks alone")
 Log("OpenHere running; hook=" Hex(gHookHandle) " ini=" ConfigPath())
 Log("main screen=" Hex(PrimaryMonitor()) " (the one with the primary taskbar)")
 

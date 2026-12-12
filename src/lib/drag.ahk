@@ -52,12 +52,18 @@ DragWatch() {
         return
     }
     rc := WindowRect(gDragHwnd)
-    if (!gDragActive && (Abs(rc.left - gDragRect.left) > 6 || Abs(rc.top - gDragRect.top) > 6))
+    becameActive := false
+    if (!gDragActive && (Abs(rc.left - gDragRect.left) > 6 || Abs(rc.top - gDragRect.top) > 6)) {
         gDragActive := true
+        becameActive := true
+    }
     if !gDragActive
         return
 
     MouseGetPos &mx, &my
+    if becameActive
+        gDragHist := []   ; dwell clock starts at activation, not at the grab
+                          ; (a pause BEFORE moving must not read as a stop)
     mon := MonitorFromPointPacked(mx, my)
     wa := MonitorWorkArea(mon)
     occ := CollectOccupied(mon, gDragHwnd, wa)
@@ -72,7 +78,7 @@ DragWatch() {
     ; the overlay shows the change live — which is how a 1/3 window in
     ; its own band shrinks to 1/6 (stop) and grows back (drag on).
     gDragHist.Push({x: mx, y: my, t: A_TickCount})
-    while (gDragHist.Length > 1 && A_TickCount - gDragHist[1].t > 2000)
+    while (gDragHist.Length > 1 && A_TickCount - gDragHist[1].t > gDragDwellMs + 1500)
         gDragHist.RemoveAt(1)
     dwell := DragDwellReached(gDragHist, gDragDwellMs)
     found := 0, bestDist := 0
@@ -98,7 +104,7 @@ DragWatch() {
         if (dwell && hovered) {
             rungs := LadderRungs(wa)
             if (rungs.Length >= 2) {
-                st := SlowDragTarget(GridCells(rungs[2], wa), GridCells(rungs[1], wa), occ, mx, my)
+                st := SlowDragTarget(GridCells(rungs[2], wa), GridCells(rungs[1], wa), occ, mx, my, wa)
                 if st {
                     found := st.cell
                     gDragSplitHwnd := st.splitHwnd
@@ -120,7 +126,7 @@ DragWatch() {
                 if !found
                     found := hovered
             } else {
-                t := DragTargetFor(hovered, occ, mx, my)
+                t := DragTargetFor(hovered, occ, mx, my, wa)
                 if t {
                     found := t.cell
                     gDragSplitHwnd := t.splitHwnd
@@ -167,26 +173,48 @@ DragWatch() {
 ; found no exact match, no split was offered, and a half-window in the
 ; band could never grow back to the full band because the drop kept
 ; falling through to some other free region.
-DragTargetFor(cell, occ, mx, my) {
+; The occupied window covering a cell: prefer the one containing the
+; cursor (by largest overlap), else the largest overlap overall. A
+; cell covered by two half-windows must resolve to the cursor's half,
+; not whichever entry comes first in z-order.
+CoveringWindow(cell, occ, mx, my) {
+    best := 0, bestArea := 0, curBest := 0, curArea := 0
+    for w in occ {
+        ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
+        orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
+        if (orr <= ol || ob <= ot)
+            continue
+        a := (orr - ol) * (ob - ot)
+        if (a > bestArea) {
+            bestArea := a
+            best := w
+        }
+        if (mx >= ol && mx <= orr && my >= ot && my <= ob && a > curArea) {
+            curArea := a
+            curBest := w
+        }
+    }
+    return {w: curBest ? curBest : best, area: curBest ? curArea : bestArea, cur: curBest}
+}
+
+
+DragTargetFor(cell, occ, mx, my, wa := 0) {
     if !CellOccupied(cell, occ)
         return {cell: cell, splitHwnd: 0, splitRect: 0}
-    sd := FindDragSplit(cell, occ, mx, my)
+    sd := FindDragSplit(cell, occ, mx, my, wa)
     if !sd {
         cellArea := (cell.r - cell.l) * (cell.b - cell.t)
-        best := 0, bestArea := 0
-        for w in occ {
-            ol := Max(w.l, cell.l), ot := Max(w.t, cell.t)
-            orr := Min(w.r, cell.r), ob := Min(w.b, cell.b)
-            if (orr <= ol || ob <= ot)
-                continue
-            a := (orr - ol) * (ob - ot)
-            if (a > bestArea) {
-                bestArea := a
-                best := w
-            }
+        cov := CoveringWindow(cell, occ, mx, my)
+        pick := 0
+        if (cov.cur && cov.w)
+            pick := cov.w
+        else if (cov.w && cellArea > 0 && cov.area > 0.5 * cellArea)
+            pick := cov.w
+        if pick {
+            if (DragOwnerUnshrinkable(pick, wa))
+                return {cell: cell, splitHwnd: 0, splitRect: 0}   ; occupy over it
+            sd := FindDragSplit({l: pick.l, t: pick.t, r: pick.r, b: pick.b}, occ, mx, my, wa)
         }
-        if (best && cellArea > 0 && bestArea >= 0.5 * cellArea)
-            sd := FindDragSplit({l: best.l, t: best.t, r: best.r, b: best.b}, occ, mx, my)
     }
     if !sd
         return 0
@@ -222,7 +250,7 @@ DragDwellReached(samples, dwellMs, radius := 12) {
 ; take the other half (never split a window that only owns its half).
 ; Both halves taken: split the band owner when one window owns the
 ; whole band, else split the fine cell's owner — the usual drop split.
-SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
+SlowDragTarget(fineCells, coarseCells, occ, mx, my, wa := 0) {
     fine := 0, band := 0
     for c in fineCells {
         if (mx >= c.l && mx <= c.r && my >= c.t && my <= c.b) {
@@ -240,6 +268,9 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
     }
     if !CellOccupied(fine, occ)
         return {cell: fine, splitHwnd: 0, splitRect: 0}
+    cov := CoveringWindow(fine, occ, mx, my)
+    if (cov.w && DragOwnerUnshrinkable(cov.w, wa))
+        return {cell: fine, splitHwnd: 0, splitRect: 0}   ; occupy the fine half over it
     if band {
         for c in fineCells {
             if (c = fine)
@@ -250,11 +281,11 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
             if !CellOccupied(c, occ)
                 return {cell: c, splitHwnd: 0, splitRect: 0}
         }
-        t := DragTargetFor(band, occ, mx, my)
+        t := DragTargetFor(band, occ, mx, my, wa)
         if t
             return t
     }
-    return DragTargetFor(fine, occ, mx, my)
+    return DragTargetFor(fine, occ, mx, my, wa)
 }
 
 
@@ -262,9 +293,11 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my) {
 ; window should take, plus the half its current owner keeps. Split along
 ; the longer edge, so a full-width row on a portrait monitor becomes two
 ; side-by-side windows. The cursor picks which side it lands on.
-FindDragSplit(cell, occ, mx, my) {
+FindDragSplit(cell, occ, mx, my, wa := 0) {
     target := 0
     for w in occ {
+        if (DragOwnerUnshrinkable(w, wa))
+            continue
         if (Abs(w.l - cell.l) <= 8 && Abs(w.t - cell.t) <= 8
             && Abs(w.r - cell.r) <= 8 && Abs(w.b - cell.b) <= 8) {
             target := w
@@ -297,6 +330,7 @@ FindDragSplit(cell, occ, mx, my) {
             keep := {l: cell.l, t: cell.t, r: cell.r, b: cell.t + half}
         }
     }
+    keep.pid := WindowPid(target.hwnd)   ; FinishDrag verifies the handle was not recycled
     return {hwnd: target.hwnd, spot: spot, keep: keep}
 }
 
@@ -355,6 +389,7 @@ FinishDrag() {
         return
     }
     if (gDragActive && gDragCell && DllCall("IsWindow", "ptr", gDragHwnd)) {
+      try {
         hwnd := gDragHwnd
         cell := gDragCell
         ; Drop the holds from the old placement first: they still point at
@@ -367,6 +402,13 @@ FinishDrag() {
             ; keep the slot it had, so a later restore comes back to it.
             st := gMaxState.Has(hwnd) ? gMaxState[hwnd] : ""
             slot := (st && IsObject(st.desired)) ? st.desired : cell
+            if ((!st || !IsObject(st.desired)) && gDragSplitHwnd && IsObject(gDragSplitRect)) {
+                ; Never record a split spot as a maximized window's restore
+                ; slot: it overlaps the partner's kept half. The whole
+                ; band is the coarsest honest fallback.
+                slot := {l: Min(gDragSplitRect.l, cell.l), t: Min(gDragSplitRect.t, cell.t),
+                         r: Max(gDragSplitRect.r, cell.r), b: Max(gDragSplitRect.b, cell.b)}
+            }
             TrackPlacement(hwnd, gDragMon, slot)
             MarkPlaced(hwnd, gDragMon, slot)
             Log("drag: " hwnd " was maximized by the drag; leaving it")
@@ -378,10 +420,16 @@ FinishDrag() {
                             l: Min(keep.l, spotWant.l), t: Min(keep.t, spotWant.t),
                             r: Max(keep.r, spotWant.r), b: Max(keep.b, spotWant.b)}
             waD := MonitorWorkArea(gDragMon)
-            viable := !DragOwnerUnshrinkable(origPartner, waD)
+            pidOK := !(keep.HasOwnProp("pid") && keep.pid && WindowPid(gDragSplitHwnd) != keep.pid)
+            viable := pidOK && !DragOwnerUnshrinkable(origPartner, waD)
             if viable {
                 FitSplitPair(gDragSplitHwnd, keep, hwnd, cell)
-                if (DragResultTooSmall(cell) || DragOwnerUnshrinkable(origPartner, waD)) {
+                live := VisibleRect(gDragSplitHwnd)
+                livePartner := {hwnd: gDragSplitHwnd,
+                                l: Max(live.left, waD.left), t: Max(live.top, waD.top),
+                                r: Min(live.right, waD.right), b: Min(live.bottom, waD.bottom)}
+                if (DragResultTooSmall(cell) || DragResultTooSmall(keep)
+                    || DragOwnerUnshrinkable(livePartner, waD)) {
                     ; The partner's minimum size (or a mid-drag maximize)
                     ; squeezed the dropped window to a sliver. Give the
                     ; partner its whole slot back and occupy the intended
@@ -433,7 +481,11 @@ FinishDrag() {
         ; Windows pins a taskbar button to the monitor where the drag started.
         ; SetWindowPos does not move it, so refresh after a cross-monitor drop.
         if (gDragStartMon && gDragStartMon != MonitorFromHwnd(hwnd))
-            QueueDeferred(hwnd, "activate",,,, 250)
+            QueueDeferred(hwnd, "activate",,,, 250, 0, WindowPid(hwnd))
+      } catch Error as err {
+        ; A partner dying mid-split must never strand the drag state.
+        Log("drag finish failed: " err.Message " in " err.What)
+      }
     }
     CancelDrag()
 }

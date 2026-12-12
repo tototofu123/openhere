@@ -359,8 +359,10 @@ CollectOccupied(targetMon, excludeHwnd, wa) {
             }
         if shell
             continue
-        if (MonitorFromHwnd(hwnd) != targetMon)
-            continue
+        ; No home-monitor equality check: a window straddling two
+        ; monitors covers cells on THIS one too. Inclusion is decided
+        ; by the clipped overlap below (slivers under 40px or under 8%
+        ; of the work area are skipped there).
         rc := VisibleRect(hwnd)
         l := Max(rc.left, wa.left), t := Max(rc.top, wa.top)
         r := Min(rc.right, wa.right), b := Min(rc.bottom, wa.bottom)

@@ -59,6 +59,13 @@ PrimaryMonitor() {
 }
 
 
+WindowPid(hwnd) {
+    pid := 0
+    DllCall("GetWindowThreadProcessId", "ptr", hwnd, "uint*", &pid, "uint")
+    return pid
+}
+
+
 WindowRect(hwnd) {
     rc := Buffer(16, 0)
     DllCall("GetWindowRect", "ptr", hwnd, "ptr", rc, "int")

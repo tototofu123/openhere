@@ -1,11 +1,26 @@
 ; OpenHere — taskbar module
 ; Part of the v1.0.0 module split. See src/OpenHere.ahk.
 
-ActivateForTaskbar(hwnd) {
+ActivateForTaskbar(hwnd, queuedAt := 0, expectPid := 0) {
+    global gLastActive
     if !DllCall("IsWindow", "ptr", hwnd)
         return
+    if (expectPid && WindowPid(hwnd) != expectPid) {
+        Log("taskbar refresh skipped for " hwnd " (handle recycled since queueing)")
+        return
+    }
     if (WinGetMinMax(hwnd) = -1)
         return
+    if (queuedAt) {
+        ; The user deliberately switched to another window after this
+        ; refresh was queued (~350 ms after placement). Foregrounding
+        ; now would steal their focus for a taskbar-button cosmetic.
+        fgNow := DllCall("GetForegroundWindow", "ptr")
+        if (fgNow && fgNow != hwnd && gLastActive.Has(fgNow) && gLastActive[fgNow] > queuedAt) {
+            Log("taskbar refresh skipped for " hwnd " (user switched windows after queueing)")
+            return
+        }
+    }
     ; Even an already-active window can keep a stale taskbar button when it was
     ; moved across monitors with SWP_NOACTIVATE — so re-foreground it anyway.
     ; Windows pins a taskbar button to the monitor where the window was last

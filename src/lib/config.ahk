@@ -138,7 +138,7 @@ LoadConfig() {
     gActivateOnMove := IniReadOr(path, "general", "activate_on_move", "1") = "1"
     gRunAtStartup := IniReadOr(path, "general", "run_at_startup", "1") = "1"
     gAgentQuiet := IniReadOr(path, "agent", "quiet", "1") = "1"
-    try gDragDwellMs := Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))
+    try gDragDwellMs := Max(50, Min(1500, Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))))
     catch
         gDragDwellMs := 400
     gAgentProcs := []
