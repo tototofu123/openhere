@@ -8,7 +8,7 @@
 ; possible to refill a cell after another window was closed.
 ; ------------------------------------------------------------
 DragWatch() {
-    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect, gEnabled, gDragHist, gDragStartX, gDragStartY, gDragDwellMs
+    global gDragHwnd, gDragRect, gDragActive, gDragCell, gDragMon, gDragStartMon, gDragOverlay, gDragLastCellKey, gDragSplitHwnd, gDragSplitRect, gEnabled, gDragHist, gDragStartX, gDragStartY, gDragDwellMs, gDragFastSpeed
     ; Paused means paused: no snapping, no splitting, nothing. The master
     ; toggle is checked on every other entry point; the drag path was the
     ; one exception (a drop while paused still moved windows).
@@ -81,6 +81,10 @@ DragWatch() {
     while (gDragHist.Length > 1 && A_TickCount - gDragHist[1].t > gDragDwellMs + 1500)
         gDragHist.RemoveAt(1)
     dwell := DragDwellReached(gDragHist, gDragDwellMs)
+    ; A super-fast flick toward a side/edge is the other fine-half
+    ; signal: no stop needed, the flick direction picks the side.
+    vel := DragVelocityFromSamples(gDragHist)
+    flick := DragEdgeFlick(vel.vx, vel.vy, (wa.bottom - wa.top > wa.right - wa.left), gDragFastSpeed)
     found := 0, bestDist := 0
     gDragSplitHwnd := 0, gDragSplitRect := 0
     if (grid != "") {
@@ -96,12 +100,26 @@ DragWatch() {
             hovered := cell
             break
         }
+        ; Edge flick: a super-fast move toward the left/right edge
+        ; (portrait) or top/bottom edge (landscape) aims at the fine
+        ; half on that side, immediately, mid-flick.
+        if (flick && hovered) {
+            rungs := LadderRungs(wa)
+            if (rungs.Length >= 2) {
+                et := EdgeFlickTarget(GridCells(rungs[2], wa), GridCells(rungs[1], wa), occ, mx, my, wa, flick)
+                if et {
+                    found := et.cell
+                    gDragSplitHwnd := et.splitHwnd
+                    gDragSplitRect := et.splitRect
+                }
+            }
+        }
         ; Stopped (dwell) drag: aim at the fine half of the coarse band
         ; under the cursor (1/6 on portrait, 1/4 on landscape). The
         ; dragged window itself is excluded from occ, so stopping
         ; inside its own band shrinks a 1/3 window to 1/6, and moving
         ; again (dwell=false) takes the whole band back.
-        if (dwell && hovered) {
+        if (dwell && hovered && !found) {
             rungs := LadderRungs(wa)
             if (rungs.Length >= 2) {
                 st := SlowDragTarget(GridCells(rungs[2], wa), GridCells(rungs[1], wa), occ, mx, my, wa)
@@ -245,27 +263,50 @@ DragDwellReached(samples, dwellMs, radius := 12) {
 }
 
 
-; Stopped-drag target: the fine half of the coarse band under the cursor.
-; Free half: take it. Half taken but the other half of the band free:
-; take the other half (never split a window that only owns its half).
-; Both halves taken: split the band owner when one window owns the
-; whole band, else split the fine cell's owner — the usual drop split.
-SlowDragTarget(fineCells, coarseCells, occ, mx, my, wa := 0) {
-    fine := 0, band := 0
-    for c in fineCells {
-        if (mx >= c.l && mx <= c.r && my >= c.t && my <= c.b) {
-            fine := c
+; Recent cursor velocity (px/s) from drag samples {x, y, t}, over the
+; last 200 ms so a settled cursor reads ~0 and a flick reads high.
+DragVelocityFromSamples(samples, windowMs := 200) {
+    if (samples.Length < 2)
+        return {vx: 0, vy: 0}
+    last := samples[samples.Length]
+    first := last
+    for s in samples {
+        if (last.t - s.t <= windowMs) {
+            first := s
             break
         }
     }
-    if !fine
-        return 0
-    for c in coarseCells {
-        if (mx >= c.l && mx <= c.r && my >= c.t && my <= c.b) {
-            band := c
-            break
-        }
+    dt := last.t - first.t
+    if (dt <= 0)
+        return {vx: 0, vy: 0}
+    return {vx: (last.x - first.x) * 1000.0 / dt,
+            vy: (last.y - first.y) * 1000.0 / dt}
+}
+
+
+; A super-fast flick toward a screen edge signals the fine half on
+; that side: -1 toward the left/top edge, +1 toward right/bottom,
+; 0 = no edge flick. Portrait flicks are horizontal, landscape ones
+; vertical, and the flick axis must dominate the other by 1.5x so
+; diagonal travel across the screen does not read as an edge flick.
+DragEdgeFlick(vx, vy, portrait, fastSpeed) {
+    if portrait {
+        if (Abs(vx) > fastSpeed && Abs(vx) > 1.5 * Abs(vy))
+            return (vx < 0) ? -1 : 1
+    } else {
+        if (Abs(vy) > fastSpeed && Abs(vy) > 1.5 * Abs(vx))
+            return (vy < 0) ? -1 : 1
     }
+    return 0
+}
+
+
+; Resolve one fine half-cell against occupancy: free -> take it;
+; taken but the other half of the band free -> take that (never split
+; a window that only owns its half); unshrinkable owner -> occupy the
+; half over it; both halves taken -> split the band owner when one
+; window owns the whole band, else the fine cell's owner.
+FineHalfTarget(fine, band, fineCells, occ, mx, my, wa) {
     if !CellOccupied(fine, occ)
         return {cell: fine, splitHwnd: 0, splitRect: 0}
     cov := CoveringWindow(fine, occ, mx, my)
@@ -286,6 +327,62 @@ SlowDragTarget(fineCells, coarseCells, occ, mx, my, wa := 0) {
             return t
     }
     return DragTargetFor(fine, occ, mx, my, wa)
+}
+
+
+; Stopped (dwell) drag target: the fine half under the cursor.
+SlowDragTarget(fineCells, coarseCells, occ, mx, my, wa := 0) {
+    fine := 0, band := 0
+    for c in fineCells {
+        if (mx >= c.l && mx <= c.r && my >= c.t && my <= c.b) {
+            fine := c
+            break
+        }
+    }
+    if !fine
+        return 0
+    for c in coarseCells {
+        if (mx >= c.l && mx <= c.r && my >= c.t && my <= c.b) {
+            band := c
+            break
+        }
+    }
+    return FineHalfTarget(fine, band, fineCells, occ, mx, my, wa)
+}
+
+
+; Edge-flick target: the fine half on the flick side of the band under
+; the cursor (left/right on portrait — wide bands — top/bottom on
+; landscape — tall bands), regardless of which half the cursor is in
+; yet: mid-flick it is still travelling toward that edge.
+EdgeFlickTarget(fineCells, coarseCells, occ, mx, my, wa, side) {
+    band := 0
+    for c in coarseCells {
+        if (mx >= c.l && mx <= c.r && my >= c.t && my <= c.b) {
+            band := c
+            break
+        }
+    }
+    if !band
+        return 0
+    wideBand := ((band.r - band.l) >= (band.b - band.t))
+    pick := 0
+    for c in fineCells {
+        cx := (c.l + c.r) // 2, cy := (c.t + c.b) // 2
+        if (cx < band.l || cx > band.r || cy < band.t || cy > band.b)
+            continue
+        if !pick {
+            pick := c
+            continue
+        }
+        if wideBand
+            pick := (side < 0) ? ((c.l < pick.l) ? c : pick) : ((c.l > pick.l) ? c : pick)
+        else
+            pick := (side < 0) ? ((c.t < pick.t) ? c : pick) : ((c.t > pick.t) ? c : pick)
+    }
+    if !pick
+        return 0
+    return FineHalfTarget(pick, band, fineCells, occ, (pick.l + pick.r) // 2, (pick.t + pick.b) // 2, wa)
 }
 
 

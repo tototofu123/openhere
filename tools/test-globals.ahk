@@ -84,6 +84,7 @@ gDragHist := []
 gDragStartX := 0
 gDragStartY := 0
 gDragDwellMs := 400
+gDragFastSpeed := 2500
 gDragActive := false
 gDragCell := 0
 gDragMon := 0

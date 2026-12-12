@@ -72,6 +72,9 @@ WriteDefaultConfig(path) {
     "; portrait screen, 1/4 on a landscape one). Moving at all — a",
     "; direct drag — always takes the whole band (1/3 / 1/2).",
     "dwell_ms=400",
+    "; flicking toward a screen edge faster than this (px/s) also",
+    "; takes the fine half on that side, with no stop needed",
+    "fast_speed=2500",
     "",
     "[media]",
     "; extra process names treated as media players (comma-separated):",
@@ -141,6 +144,9 @@ LoadConfig() {
     try gDragDwellMs := Max(50, Min(1500, Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))))
     catch
         gDragDwellMs := 400
+    try gDragFastSpeed := Max(800, Min(6000, Integer(IniReadOr(path, "dragging", "fast_speed", "2500"))))
+    catch
+        gDragFastSpeed := 2500
     gAgentProcs := []
     for p in StrSplit(IniRead(path, "agent", "procs", ""), ",", " \t") {
         p := StrLower(Trim(p))

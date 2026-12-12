@@ -102,6 +102,7 @@ gDragHist := []         ; recent cursor samples during a drag {x, y, t}
 gDragStartX := 0
 gDragStartY := 0
 gDragDwellMs := 400     ; ms stopped mid-drag before the target goes fine (1/6)
+gDragFastSpeed := 2500  ; px/s flick toward an edge that signals the fine half
 gDragActive := false
 gDragCell := 0
 gDragMon := 0

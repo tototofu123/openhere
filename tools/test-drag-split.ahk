@@ -213,6 +213,33 @@ st := SlowDragTarget(fineP, coarseP, occFull, 2900, 500, waP2)
 Check(st && st.splitHwnd = 0 && st.cell.l = 2560 && st.cell.r = 3280,
     "stopped drop on a fullscreen window occupies its fine half")
 
+; --- edge flick: super-fast toward a side means the fine half there -----
+vel := DragVelocityFromSamples([{x: 0, y: 0, t: 0}, {x: 300, y: 0, t: 100}])
+Check(vel.vx > 2500 && vel.vy = 0, "a 300px move in 100ms reads as a fast rightward flick")
+vel := DragVelocityFromSamples([{x: 0, y: 0, t: 0}, {x: 3000, y: 0, t: 1000},
+                                 {x: 3010, y: 0, t: 1100}, {x: 3020, y: 0, t: 1200}])
+Check(vel.vx < 1000, "an old jump does not count once the cursor settles")
+Check(DragEdgeFlick(3000, 0, true, 2500) = 1, "fast rightward flick on portrait aims right")
+Check(DragEdgeFlick(-3000, 0, true, 2500) = -1, "fast leftward flick on portrait aims left")
+Check(DragEdgeFlick(3000, 2500, true, 2500) = 0, "diagonal travel is not an edge flick")
+Check(DragEdgeFlick(1000, 0, true, 2500) = 0, "ordinary fast drag is not an edge flick")
+Check(DragEdgeFlick(0, -3000, false, 2500) = -1, "fast upward flick on landscape aims top")
+Check(DragEdgeFlick(0, 3000, false, 2500) = 1, "fast downward flick on landscape aims bottom")
+
+et := EdgeFlickTarget(fineP, coarseP, [], 3900, 500, waP2, 1)
+Check(et && et.cell.l = 3280 && et.cell.r = 4000 && et.splitHwnd = 0,
+    "right-edge flick takes the right fine half (1/6)")
+et := EdgeFlickTarget(fineP, coarseP, [], 3900, 500, waP2, -1)
+Check(et && et.cell.l = 2560 && et.cell.r = 3280,
+    "left-edge flick takes the left fine half even from the right side")
+occRight := [{hwnd: 81, l: 3280, t: 155, r: 4000, b: 992, solid: true}]
+et := EdgeFlickTarget(fineP, coarseP, occRight, 3900, 500, waP2, 1)
+Check(et && et.cell.l = 2560 && et.splitHwnd = 0,
+    "flick into a taken half takes the free other half")
+et := EdgeFlickTarget(fineL, coarseL, [], 400, 1200, waL2, -1)
+Check(et && et.cell.t = 0 && et.cell.b = 764 && et.cell.r = 1280,
+    "top-edge flick on landscape takes the top quarter")
+
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-drag-split.txt")
 ExitApp(fail ? 1 : 0)
