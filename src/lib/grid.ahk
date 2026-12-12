@@ -180,30 +180,18 @@ GridAllowsMerge(grid, wa) {
 }
 
 
-; Is this rectangle exactly one slot of any rung of this monitor's
-; ladder? wa is the work-area rect the cells were computed from.
-RectIsRungSlot(l, t, r, b, wa) {
-    for rung in LadderRungs(wa) {
-        for c in GridCells(rung, wa) {
-            if (Abs(c.l - l) <= 2 && Abs(c.t - t) <= 2
-                && Abs(c.r - r) <= 2 && Abs(c.b - b) <= 2)
-                return true
-        }
-    }
-    return false
-}
-
-
 ; The empty parts of the grid, in fill order. Each region is a
 ; rectangle: {l, t, r, b, cells}.
 FreeRegions(cells, occ, allowMerge := true) {
     byKey := Map()
     free := Map()
     waL := waT := 0, waR := waB := 0
+    nCol := 0, nRow := 0
     firstCell := true
     for cell in cells {
         key := cell.ci "," cell.ri
         byKey[key] := cell
+        nCol := Max(nCol, cell.ci), nRow := Max(nRow, cell.ri)
         if !CellOccupied(cell, occ)
             free[key] := true
         if firstCell {
@@ -215,6 +203,15 @@ FreeRegions(cells, occ, allowMerge := true) {
         }
     }
     wa := {left: waL, top: waT, right: waR, bottom: waB}
+    ; Which rung is the current grid? Merge candidates are that rung and
+    ; coarser ones (their slots are unions of current cells).
+    curRungIdx := LadderRungs(wa).Length
+    for idx, rung in LadderRungs(wa) {
+        if ((rung.cols.Length - 1) = nCol && (rung.rows.Length - 1) = nRow) {
+            curRungIdx := idx
+            break
+        }
+    }
     regions := []
     taken := Map()
     for cell in cells {
@@ -223,91 +220,45 @@ FreeRegions(cells, occ, allowMerge := true) {
             continue
         c0 := cell.ci, c1 := cell.ci, r0 := cell.ri, r1 := cell.ri
         if allowMerge {
-            ; Grow the rectangle as long as every cell it would add is
-            ; free and not already claimed by an earlier region. Checking
-            ; only the corners is not enough: a 3-wide rectangle growing
-            ; downward must test its middle cell too, or it would swallow
-            ; an occupied centre cell and place the newcomer on top of
-            ; the window that already owns it.
-            changed := true
-            while changed {
-                changed := false
-                loop {
-                    ok := true
-                    ri := r0
-                    while (ri <= r1) {
-                        k := (c1 + 1) "," ri
-                        if (!free.Has(k) || taken.Has(k)) {
-                            ok := false
-                            break
-                        }
-                        ri += 1
-                    }
-                    if !ok
+            ; Largest fully-free ladder slot containing the seed cell
+            ; wins (coarsest rung first). Greedy maximal growth overshoots:
+            ; with cells above/below also free (the dragged window is
+            ; excluded from occ during a drag) it grows past a valid band
+            ; into a non-slot rectangle and falls back to one small cell,
+            ; so e.g. the middle band could never be re-taken as 1/3.
+            ; Slot containment cannot overshoot: bands are tried whole,
+            ; then finer slots, and a slot taken whole is a real slot.
+            seedCx := (cell.l + cell.r) // 2
+            seedCy := (cell.t + cell.b) // 2
+            for rungIdx, rung in LadderRungs(wa) {
+                if (rungIdx > curRungIdx)
+                    break
+                slot := 0
+                for sc in GridCells(rung, wa) {
+                    if (seedCx >= sc.l && seedCx < sc.r && seedCy >= sc.t && seedCy < sc.b) {
+                        slot := sc
                         break
-                    c1 += 1
-                    changed := true
-                }
-                loop {
-                    ok := true
-                    ri := r0
-                    while (ri <= r1) {
-                        k := (c0 - 1) "," ri
-                        if (!free.Has(k) || taken.Has(k)) {
-                            ok := false
-                            break
-                        }
-                        ri += 1
                     }
-                    if !ok
-                        break
-                    c0 -= 1
-                    changed := true
                 }
-                loop {
-                    ok := true
-                    ci := c0
-                    while (ci <= c1) {
-                        k := ci "," (r1 + 1)
-                        if (!free.Has(k) || taken.Has(k)) {
-                            ok := false
-                            break
-                        }
-                        ci += 1
+                if !slot
+                    continue
+                okAll := true
+                mC0 := cell.ci, mC1 := cell.ci, mR0 := cell.ri, mR1 := cell.ri
+                for mc in cells {
+                    mcx := (mc.l + mc.r) // 2
+                    mcy := (mc.t + mc.b) // 2
+                    if (mcx < slot.l || mcx > slot.r || mcy < slot.t || mcy > slot.b)
+                        continue
+                    if (!free.Has(mc.ci "," mc.ri) || taken.Has(mc.ci "," mc.ri)) {
+                        okAll := false
+                        break
                     }
-                    if !ok
-                        break
-                    r1 += 1
-                    changed := true
+                    mC0 := Min(mC0, mc.ci), mC1 := Max(mC1, mc.ci)
+                    mR0 := Min(mR0, mc.ri), mR1 := Max(mR1, mc.ri)
                 }
-                loop {
-                    ok := true
-                    ci := c0
-                    while (ci <= c1) {
-                        k := ci "," (r0 - 1)
-                        if (!free.Has(k) || taken.Has(k)) {
-                            ok := false
-                            break
-                        }
-                        ci += 1
-                    }
-                    if !ok
-                        break
-                    r0 -= 1
-                    changed := true
-                }
-            }
-            ; The grown rectangle is only handed out whole when it is a
-            ; real slot of the ladder (see the header comment). Anything
-            ; else — a full-height column on a portrait screen, the whole
-            ; monitor, an L-corner sum — falls back to the seed cell,
-            ; which is the next slot in fill order.
-            if (c1 > c0 || r1 > r0) {
-                gTl := byKey[c0 "," r0]
-                gBr := byKey[c1 "," r1]
-                if !RectIsRungSlot(gTl.l, gTl.t, gBr.r, gBr.b, wa) {
-                    c0 := cell.ci, c1 := cell.ci
-                    r0 := cell.ri, r1 := cell.ri
+                if okAll {
+                    c0 := mC0, c1 := mC1, r0 := mR0, r1 := mR1
+                    break
                 }
             }
         }

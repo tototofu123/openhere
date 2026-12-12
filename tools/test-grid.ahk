@@ -117,6 +117,16 @@ regions := FreeRegions(GridCells(g, waP), occP4, GridAllowsMerge(g, waP))
 Check(regions[1].l = 3280 && regions[1].t = 155 && regions[1].r = 4000 && regions[1].b = 992,
     "with only the top-left taken, the next window gets the top-right cell")
 
+; Overshoot case (the live middle-band report): with only the top-left
+; taken, the middle band must be offered WHOLE even though the cells
+; above and below it are also free. Greedy maximal growth used to grow
+; past the band into a non-slot rectangle and fall back to one cell.
+Check(regions.Length = 3, "top cell, middle band and bottom band are offered")
+Check(regions[2].l = 2560 && regions[2].r = 4000 && regions[2].t = 992 && regions[2].b = 1830,
+    "the middle band is offered as one 1/3 region despite free cells around it")
+Check(regions[3].l = 2560 && regions[3].r = 4000 && regions[3].t = 1830 && regions[3].b = 2667,
+    "the bottom band is offered as one 1/3 region too")
+
 ; Split free space: an occupied cell in the middle keeps the regions apart.
 occP3 := [
     {l: 2560, t: 155, r: 3280, b: 992, solid: true},
