@@ -93,6 +93,8 @@ gRunAtStartup := true
 gDebug := false
 gLogPath := ""
 gHookCallback := 0      ; keep referenced or the hook dies
+gVDManager := 0         ; IVirtualDesktopManager COM ptr (0 = unavailable)
+gVDChecked := false     ; virtual-desktop COM creation attempted
 gDestroyCallback := 0   ; same for the destroy hook
 gPending := []          ; deferred re-checks / re-asserts (watchdog queue)
 

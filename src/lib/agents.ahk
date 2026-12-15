@@ -82,6 +82,13 @@ LeastCrowdedMonitor() {
     for h in WinGetList() {
         if !DllCall("IsWindowVisible", "ptr", h, "int")
             continue
+        if (WinGetMinMax(h) = -1)   ; minimized windows occupy nothing
+            continue
+        cloaked := 0
+        DllCall("dwmapi\DwmGetWindowAttribute", "ptr", h, "uint", DWMWA_CLOAKED,
+                "uint*", &cloaked, "uint", 4, "int")
+        if (cloaked != 0)           ; windows on other virtual desktops
+            continue
         cls := WinGetClass(h)
         if (cls = "Shell_TrayWnd" || cls = "Shell_SecondaryTrayWnd"
             || cls = "Progman" || cls = "WorkerW" || cls = "CEF-OSC-WIDGET")

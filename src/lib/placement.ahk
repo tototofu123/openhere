@@ -38,6 +38,11 @@ IsManageableWindow(hwnd, isRetry := false, &transientRej := false, fromHook := f
     ; unowned — owned dialogs follow their parent app
     if DllCall("GetWindow", "ptr", hwnd, "uint", GW_OWNER, "ptr")
         return false
+    ; On another virtual desktop (COM-detected): a stable skip, not a
+    ; birth state — no retry chain. When COM is unavailable (-1) the
+    ; cloaked check below covers it as transient, as before.
+    if (WindowOnCurrentDesktop(hwnd) = 0)
+        return false
     ; cloaked windows are mid-launch — transient, not a ghost verdict
     cloaked := 0
     DllCall("dwmapi\DwmGetWindowAttribute", "ptr", hwnd, "uint", DWMWA_CLOAKED,

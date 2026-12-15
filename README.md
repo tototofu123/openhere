@@ -124,6 +124,8 @@ The override model is layered on purpose: **on** = OpenHere intercepts new windo
 
 Windows tells us when a top-level window shows (`SetWinEventHook`, `EVENT_OBJECT_SHOW`). We check the window is real — top-level, visible, unowned, not cloaked (`DWMWA_CLOAKED`), not a tool window, not shell/UI-island plumbing — find the cursor's monitor (`MonitorFromPoint`), and quietly `SetWindowPos` (no activation, no z-order change) into that monitor's work area. The whole script runs per-monitor-DPI-aware, which is what makes mixed-scale monitor setups land correctly.
 
+Virtual desktops (Task View) need no configuration: windows on other desktops are detected — via the public `IVirtualDesktopManager` COM interface when available, cloaking otherwise — and left alone entirely (no placement, no occupancy, no retry churn). Placement on each desktop is independent; switching desktops never moves windows across.
+
 Two filters proved load-bearing during testing: cloaked-ghost filtering (modern Windows creates invisible UWP/XAML windows constantly) and a deferred title check (Win11 Notepad shows its window before setting its title, so it gets one 400 ms retry instead of being rejected).
 
 Dragging a window highlights the cell it will land in. Dropping it on a free cell snaps it there; dropping it on a taken cell halves that cell's window along its longer edge and puts the dragged window in the half under the cursor. On a portrait monitor that turns two stacked full-width windows into a side-by-side pair — drag the middle window onto the top one and the top row splits left/right. The highlight is click-through, so it never swallows the click that ends the drag.

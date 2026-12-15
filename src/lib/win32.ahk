@@ -131,3 +131,64 @@ SetWindowPosRect(hwnd, x, y, w, h, square := true) {
 
 
 Hex(v) => Format("0x{:X}", v)
+
+
+; ------------------------------------------------------------
+; Virtual desktops via the public IVirtualDesktopManager COM class.
+; Fail-soft: every entry point degrades to "unknown" (-1 / "") when
+; the class cannot be created, leaving callers on the cloaking-based
+; fallback. The manager is created once and kept for the process
+; lifetime (no CoInitialize/CoUninitialize of our own: AHK's runtime
+; already initialized COM, and CoCreateInstance works regardless).
+; ------------------------------------------------------------
+VirtualDesktopManager() {
+    global gVDManager, gVDChecked
+    if (gVDChecked)
+        return gVDManager
+    gVDChecked := true
+    gVDManager := 0
+    clsid := Buffer(16, 0), iid := Buffer(16, 0), ppv := Buffer(8, 0)
+    DllCall("ole32\CLSIDFromString", "wstr", "{aa509086-5ca9-4c25-8f95-589d3c07b48a}", "ptr", clsid)
+    DllCall("ole32\CLSIDFromString", "wstr", "{a5cd92ff-29be-454c-8d04-d82879fb3f1b}", "ptr", iid)
+    hr := DllCall("ole32\CoCreateInstance", "ptr", clsid, "ptr", 0, "uint", 1, "ptr", iid, "ptr", ppv, "int")
+    if (hr = 0)
+        gVDManager := NumGet(ppv, 0, "ptr")
+    return gVDManager
+}
+
+
+; 1 = on the current virtual desktop, 0 = on another one, -1 = unknown
+WindowOnCurrentDesktop(hwnd) {
+    mgr := VirtualDesktopManager()
+    if !mgr
+        return -1
+    vtbl := NumGet(mgr, 0, "ptr")
+    fn := NumGet(vtbl, 3 * 8, "ptr")   ; IsWindowOnCurrentVirtualDesktop
+    outVal := 0
+    hr := DllCall(fn, "ptr", mgr, "ptr", hwnd, "int*", &outVal, "int")
+    if (hr != 0)
+        return -1
+    return outVal ? 1 : 0
+}
+
+
+; GUID string of the desktop hosting hwnd ("" when unknown).
+WindowDesktopId(hwnd) {
+    mgr := VirtualDesktopManager()
+    if !mgr
+        return ""
+    vtbl := NumGet(mgr, 0, "ptr")
+    fn := NumGet(vtbl, 4 * 8, "ptr")   ; GetWindowDesktopId
+    guid := Buffer(16, 0)
+    hr := DllCall(fn, "ptr", mgr, "ptr", hwnd, "ptr", guid, "int")
+    if (hr != 0)
+        return ""
+    strBuf := Buffer(8, 0)
+    if (DllCall("ole32\StringFromCLSID", "ptr", guid, "ptr", strBuf, "int") != 0)
+        return ""
+    p := NumGet(strBuf, 0, "ptr")
+    s := p ? StrGet(p, "UTF-16") : ""
+    if p
+        DllCall("ole32\CoTaskMemFree", "ptr", p)
+    return s
+}

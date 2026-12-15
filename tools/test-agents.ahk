@@ -86,6 +86,11 @@ Check(!AgentWindowMatches(hA, "proc:chrome.exe"), "proc match rejects other proc
 Check(AgentWindowMatches(hA, "pid:" WindowPid(hA)), "pid match by process id")
 Check(!AgentWindowMatches(hA, "pid:999999999"), "pid match rejects a wrong pid")
 
+; --- virtual desktop detection (fail-soft COM) --------------------------
+Check(WindowOnCurrentDesktop(hA) = 1, "a window on this desktop reads as current")
+vdId := WindowDesktopId(hA)
+Check(SubStr(vdId, 1, 1) = "{" && InStr(vdId, "-") > 0, "window desktop id resolves to a GUID")
+
 ; --- below/above relative to the foreground window ----------------------
 gAgentCmdFile := A_Temp "\oh-agent.cmd"
 WriteCmd(text) {
