@@ -36,6 +36,16 @@ RegisterHotkeys(attempt := 5) {
         ok := false
         Log("hotkey '" gTaskbarHotkey "' not registered: " err.Message)
     }
+    try Hotkey(gGroupNextHotkey, GroupNextMember)
+    catch Error as err {
+        ok := false
+        Log("hotkey '" gGroupNextHotkey "' not registered: " err.Message)
+    }
+    try Hotkey(gGroupPrevHotkey, GroupPrevMember)
+    catch Error as err {
+        ok := false
+        Log("hotkey '" gGroupPrevHotkey "' not registered: " err.Message)
+    }
     if (!ok && attempt > 0) {
         ; a just-killed previous instance can still hold the hotkeys
         ; for a moment — retry through the watchdog
@@ -48,26 +58,50 @@ RegisterHotkeys(attempt := 5) {
 
 GroupHotkey(hkName := "") {
     global
-    if gGroupMode
+    if gGroupMode {
         ConfirmGroup()
-    else
-        StartGroupMode()
+        return
+    }
+    ; Pressed on a group member: edit that group (clicks add/remove
+    ; members live) instead of starting a new group.
+    fg := WinExist("A")
+    for grp in gGroups {
+        for m in grp.members {
+            if (m = fg) {
+                StartGroupMode(grp)
+                return
+            }
+        }
+    }
+    StartGroupMode()
 }
 
 
-StartGroupMode() {
+StartGroupMode(editGrp := 0) {
     global
     if gGroupMode
         return
     gGroupMode := true
+    gGroupEditGrp := editGrp
     gGroupSel := []
     gGroupBanner := Gui("-Caption +AlwaysOnTop +ToolWindow +E0x08000000 +E0x20")
     gGroupBanner.BackColor := "0B3D91"
     gGroupBanner.MarginX := 10
     gGroupBanner.MarginY := 4
-    gGroupBanner.Add("Text", "cFFFFFF", "GROUPING — click windows to add (click again removes) · " gGroupHotkey " to confirm · Esc cancels")
+    what := editGrp ? "EDITING GROUP — click windows to add/remove · " : "GROUPING — click windows to add (click again removes) · "
+    gGroupBanner.Add("Text", "cFFFFFF", what gGroupHotkey " to confirm · Esc cancels")
     gGroupBanner.Show("x" (A_ScreenWidth // 2 - 260) " y8 NA")
-    Log("grouping mode ON")
+    Log("grouping mode ON" (editGrp ? " (editing existing group)" : ""))
+}
+
+
+EndGroupMode() {
+    global
+    ClearOverlays()
+    try gGroupBanner.Destroy()
+    gGroupBanner := 0
+    gGroupMode := false
+    gGroupEditGrp := 0
 }
 
 
@@ -75,11 +109,39 @@ CancelGroupMode() {
     global
     if !gGroupMode
         return
-    ClearOverlays()
-    try gGroupBanner.Destroy()
-    gGroupBanner := 0
-    gGroupMode := false
+    EndGroupMode()
     Log("grouping mode cancelled")
+}
+
+
+; Cycle the speaker within the group containing the foreground window.
+GroupCycle(dir) {
+    global gGroups
+    fg := WinExist("A")
+    for grp in gGroups {
+        for m in grp.members {
+            if (m = fg) {
+                n := grp.members.Length
+                idx := grp.active + dir
+                if (idx < 1)
+                    idx := n
+                else if (idx > n)
+                    idx := 1
+                ActivateMember(grp, idx)
+                return
+            }
+        }
+    }
+}
+
+
+GroupNextMember(hkName := "") {
+    GroupCycle(1)
+}
+
+
+GroupPrevMember(hkName := "") {
+    GroupCycle(-1)
 }
 
 
@@ -105,6 +167,33 @@ GroupModeClick() {
     if (cls = "Progman" || cls = "WorkerW" || cls = "Shell_TrayWnd"
         || cls = "Shell_SecondaryTrayWnd")
         return                                   ; desktop / taskbar
+    if (gGroupEditGrp) {
+        ; Editing an existing group: clicks add/remove members live.
+        grp := gGroupEditGrp
+        for i, m in grp.members {
+            if (m = w) {
+                RemoveMember(grp, i)
+                if (grp.members.Length >= 2) {
+                    grp.needRender := true
+                } else {
+                    EndGroupMode()   ; group dissolved under us
+                }
+                return
+            }
+        }
+        if (grp.members.Length >= 12) {
+            Log("group member limit reached (12)")
+            return
+        }
+        if (WinGetMinMax(w) = 1)
+            WinRestoreGuarded(w)
+        SetWindowPosRect(w, grp.cell.l, grp.cell.t, grp.cell.r - grp.cell.l, grp.cell.b - grp.cell.t)
+        grp.members.Push(w)
+        AddOverlay(w)
+        grp.needRender := true
+        Log("group member added " w " (" grp.members.Length " members)")
+        return
+    }
     for i, m in gGroupSel {
         if (m = w) {
             gGroupSel.RemoveAt(i)
@@ -139,6 +228,12 @@ AddOverlay(hwnd) {
 
 ConfirmGroup() {
     global
+    if (gGroupEditGrp) {
+        ; Membership was already edited live by the clicks.
+        EndGroupMode()
+        Log("group edit confirmed")
+        return
+    }
     sel := gGroupSel.Clone()
     ; A selected window may have closed or crashed since it was clicked.
     ; Moving a dead handle throws (and a dead speaker would stack every
@@ -152,10 +247,7 @@ ConfirmGroup() {
         live.Push(h)
     }
     sel := live
-    ClearOverlays()
-    try gGroupBanner.Destroy()
-    gGroupBanner := 0
-    gGroupMode := false
+    EndGroupMode()
     if (sel.Length < 2) {
         Log("group needs 2+ windows (" sel.Length " selected) — cancelled")
         return
@@ -186,10 +278,11 @@ ConfirmGroup() {
     }
 
     ; bring every member into the home cell — unsnapped windows
-    ; get snapped by construction
+    ; get snapped by construction. The speaker moves too: sitting in
+    ; the cell area with a different size would leave the stack ragged
+    ; (members no longer share one rect, which the bar-follow logic
+    ; in MaintainGroups relies on).
     for i, h in sel {
-        if (h = activeHwnd)
-            continue
         if (WinGetMinMax(h) = 1)
             WinRestoreGuarded(h)
         SetWindowPosRect(h, cell.l, cell.t, cell.r - cell.l, cell.b - cell.t)
@@ -292,7 +385,29 @@ Ungroup(grp) {
     try grp.gui.Destroy()
     grp.gui := 0
     grp.shown := false
+    ; Members hidden by the minimize style come back: dissolving a
+    ; group must not strand windows minimized with no tab bar left.
+    for m in grp.members {
+        try if (WinGetMinMax(m) = -1)
+            WinRestore(m)
+    }
     Log("group ungrouped — windows stay where they are")
+}
+
+
+GroupCleanupExit(*) {
+    global gGroups, gGroupStyle
+    try {
+        for grp in gGroups {
+            try grp.gui.Destroy()
+            if (gGroupStyle = "minimize") {
+                for m in grp.members {
+                    try if (WinGetMinMax(m) = -1)
+                        WinRestore(m)
+                }
+            }
+        }
+    }
 }
 
 
@@ -308,9 +423,67 @@ MaintainGroups() {
             if DllCall("IsWindow", "ptr", m)
                 live.Push(m)
         grp.members := live
-        ; A group of one has nothing to switch between: dissolve it (its
-        ; bar and gui would otherwise linger forever). Mirrors the death
-        ; path in RemoveMember.
+        ; Cluster members by rect: the stack is the largest cluster
+        ; (ties: the one holding the speaker). A member outside it was
+        ; dragged away alone and leaves the group; when the whole
+        ; stack moved together (tidy/restore) the cluster IS the new
+        ; rect and the bar follows it. Minimized members (minimize
+        ; style) keep their place regardless of rect.
+        clusters := []
+        for idx2, m in grp.members {
+            if (WinGetMinMax(m) = -1)
+                continue
+            rcM := VisibleRect(m)
+            placedC := false
+            for cl in clusters {
+                if (Abs(rcM.left - cl.rect.left) <= 8 && Abs(rcM.top - cl.rect.top) <= 8
+                    && Abs(rcM.right - cl.rect.right) <= 8 && Abs(rcM.bottom - cl.rect.bottom) <= 8) {
+                    cl.members.Push(m)
+                    if (idx2 = grp.active)
+                        cl.hasActive := true
+                    placedC := true
+                    break
+                }
+            }
+            if !placedC
+                clusters.Push({rect: rcM, members: [m], hasActive: (idx2 = grp.active)})
+        }
+        if (clusters.Length) {
+            main := clusters[1]
+            for cl in clusters {
+                if (cl.members.Length > main.members.Length
+                    || (cl.members.Length = main.members.Length && cl.hasActive && !main.hasActive))
+                    main := cl
+            }
+            kept := []
+            newActive := 0
+            for idx2, m in grp.members {
+                keepM := (WinGetMinMax(m) = -1)
+                if !keepM {
+                    for mm in main.members {
+                        if (mm = m) {
+                            keepM := true
+                            break
+                        }
+                    }
+                }
+                if keepM {
+                    kept.Push(m)
+                    if (idx2 = grp.active)
+                        newActive := kept.Length
+                } else {
+                    Log("group member " m " moved out of the group cell; removed")
+                }
+            }
+            grp.members := kept
+            if (newActive >= 1)
+                grp.active := newActive
+            if (Abs(main.rect.left - grp.cell.l) > 4 || Abs(main.rect.top - grp.cell.t) > 4
+                || Abs(main.rect.right - grp.cell.r) > 4 || Abs(main.rect.bottom - grp.cell.b) > 4) {
+                grp.cell := {l: main.rect.left, t: main.rect.top, r: main.rect.right, b: main.rect.bottom}
+                grp.needRender := true
+            }
+        }
         if (grp.members.Length < 2) {
             try grp.gui.Destroy()
             grp.gui := 0

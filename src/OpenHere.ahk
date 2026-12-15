@@ -115,10 +115,13 @@ gDragSplitRect := 0       ; the half that occupant keeps
 ; ---- grouping (idea: like agent-bus rooms — a name, members, one speaker)
 gGroups := []           ; live groups: {members, active, cell, gui, shown, offset, needRender}
 gGroupMode := false     ; grouping mode on = click windows to select
+gGroupEditGrp := 0      ; group being edited in group mode (0 = creating a new group)
 gGroupSel := []         ; selection order
 gGroupOverlays := Map() ; hwnd -> highlight gui
 gGroupBanner := 0
 gGroupHotkey := "^!g"
+gGroupNextHotkey := "^!Right"
+gGroupPrevHotkey := "^!Left"
 gEnabledHotkey := "^!o"
 gActivateOnMove := true
 gMediaProcs := Map()
@@ -156,6 +159,7 @@ SetTimer(WatchUserShape, 60)   ; a window the user is resizing is theirs, not ou
 WarmupSeen()   ; never treat the windows you already had as "new" on launch
 SetTimer(SweepNewWindows, 700)   ; hook fallback: catch windows the hook missed
 RegisterHotkeys()
+OnExit(GroupCleanupExit)   ; restore minimized group members on quit
 ; Tray left-click toggle lives in BuildTray (ClickCount=1 + Default item).
 ; Do NOT also register OnMessage(0x404): the menu fires on WM_LBUTTONDOWN
 ; and an OnMessage UP handler would toggle a second time per click.
@@ -195,6 +199,8 @@ Log("main screen=" Hex(PrimaryMonitor()) " (the one with the primary taskbar)")
 ; ============================================================
 
 #HotIf gGroupMode
-~LButton::GroupModeClick()
+; No ~ prefix: selection clicks are swallowed in group mode so they
+; never reach the window being clicked (no accidental link clicks).
+LButton::GroupModeClick()
 Esc::GroupEsc()
 #HotIf

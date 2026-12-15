@@ -55,7 +55,7 @@ The tray icon is OpenHere itself: **left-click it to pause/resume**. The state c
 
 ## Grouping (v0.3)
 
-Press **Ctrl+Alt+G** to enter grouping mode: click the windows you want to group (a translucent highlight marks the selection, click again to unselect), then press **Ctrl+Alt+G** again to confirm. The members stack into one cell — unsnapped ones get snapped by construction — with a floating **tab bar** across the top of the cell: click a tab to switch windows, arrows appear when there are more tabs than fit (10+ on a half-cell, titles truncated), and the bar stays visible while the group exists (`bar_visibility=foreground` in the ini makes it show only while a member is the foreground window). Groups dissolve automatically when fewer than two members remain. Esc cancels grouping mode.
+Press **Ctrl+Alt+G** to enter grouping mode: click the windows you want to group (a translucent highlight marks the selection, click again to unselect; selection clicks are swallowed, so they never reach the windows), then press **Ctrl+Alt+G** again to confirm. The members stack into one cell — unsnapped ones get snapped by construction — with a floating **tab bar** across the top of the cell: click a tab to switch windows, arrows appear when there are more tabs than fit (10+ on a half-cell, titles truncated), and the bar stays visible while the group exists (`bar_visibility=foreground` in the ini makes it show only while a member is the foreground window). The bar follows the stack if it moves; dragging one member out of the cell removes it from the group. Pressing **Ctrl+Alt+G** on a group member re-enters grouping to add/remove members live. Groups dissolve automatically when fewer than two members remain, and minimized members are restored on dissolve. Esc cancels grouping mode. **Ctrl+Alt+Right/Left** cycle the speaker within the foreground window's group.
 
 The vocabulary is borrowed from [agent-bus](https://github.com/tototofu123/agent-bus): a group is a *room*, members join by clicking, and one member is the *speaker*. `mode=minimize` in the ini makes the previous speaker minimize on switch instead of stacking.
 
@@ -214,6 +214,7 @@ AutoHotkey64.exe /ErrorStdOut tools\test-bounce.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-drag-live.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-region-live.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-restore.ahk
+AutoHotkey64.exe /ErrorStdOut tools\test-groups.ahk
 ```
 
 `tools/test-restore.ahk` checks that dead windows are pruned from the restore watcher without an error.

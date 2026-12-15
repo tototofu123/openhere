@@ -42,6 +42,9 @@ WriteDefaultConfig(path) {
     "taskbar_hotkey=^!b",
     "; enable/disable the whole app",
     "enabled_hotkey=^!o",
+    "; cycle the speaker within the foreground window's group",
+    "group_next_hotkey=^!Right",
+    "group_prev_hotkey=^!Left",
     "; group tab bar: always = visible while the group exists (recommended)",
     ";                foreground = only while a member is the active window",
     "bar_visibility=always",
@@ -123,6 +126,8 @@ LoadConfig() {
     gDebug := IniReadOr(path, "debug", "log", "0") = "1"
     gLogPath := A_ScriptDir "\openhere.log"
     gGroupHotkey := IniReadOr(path, "grouping", "hotkey", "^!g")
+    gGroupNextHotkey := IniReadOr(path, "grouping", "group_next_hotkey", "^!Right")
+    gGroupPrevHotkey := IniReadOr(path, "grouping", "group_prev_hotkey", "^!Left")
     gEnabledHotkey := IniReadOr(path, "grouping", "enabled_hotkey", "^!o")
     gMediaProcs := Map()
     for mp in StrSplit(IniRead(path, "media", "processes", ""), ",", " \t") {

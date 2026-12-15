@@ -97,6 +97,9 @@ gDragSplitRect := 0
 ; ---- grouping (idea: like agent-bus rooms — a name, members, one speaker)
 gGroups := []           ; live groups: {members, active, cell, gui, shown, offset, needRender}
 gGroupMode := false     ; grouping mode on = click windows to select
+gGroupEditGrp := 0      ; group being edited (0 = creating new)
+gGroupNextHotkey := "^!Right"
+gGroupPrevHotkey := "^!Left"
 gGroupSel := []         ; selection order
 gGroupOverlays := Map() ; hwnd -> highlight gui
 gGroupBanner := 0
