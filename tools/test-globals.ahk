@@ -104,6 +104,10 @@ gGroupEditGrp := 0      ; group being edited (0 = creating new)
 gGroupNextHotkey := "^!Right"
 gRaiseHotkey := "^!Up"
 gLowerHotkey := "^!Down"
+gSwitcherHotkey := "^!w"
+gSwitcherGui := 0
+gSwitcherLv := 0
+gSwitcherRows := []
 gGroupPrevHotkey := "^!Left"
 gGroupSel := []         ; selection order
 gGroupOverlays := Map() ; hwnd -> highlight gui

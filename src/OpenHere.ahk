@@ -127,6 +127,10 @@ gGroupNextHotkey := "^!Right"
 gGroupPrevHotkey := "^!Left"
 gRaiseHotkey := "^!Up"
 gLowerHotkey := "^!Down"
+gSwitcherHotkey := "^!w"
+gSwitcherGui := 0
+gSwitcherLv := 0
+gSwitcherRows := []
 gEnabledHotkey := "^!o"
 gActivateOnMove := true
 gMediaProcs := Map()
@@ -147,6 +151,7 @@ gHookHandle := 0
 #Include lib\tray.ahk
 #Include lib\groups.ahk
 #Include lib\taskbar.ahk
+#Include lib\switcher.ahk
 
 ; ------------------------------------------------------------
 ; Start

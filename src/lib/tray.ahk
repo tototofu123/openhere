@@ -120,10 +120,10 @@ MenuEditRules(*) {
 
 
 MenuReloadRules(*) {
-    global gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey, gGroupNextHotkey, gGroupPrevHotkey, gRaiseHotkey, gLowerHotkey
+    global gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey, gGroupNextHotkey, gGroupPrevHotkey, gRaiseHotkey, gLowerHotkey, gSwitcherHotkey
     ; Unregister the current chords first: editing a hotkey in the ini and
     ; reloading used to silently keep the old binding until restart.
-    for hk in [gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey, gGroupNextHotkey, gGroupPrevHotkey, gRaiseHotkey, gLowerHotkey] {
+    for hk in [gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey, gGroupNextHotkey, gGroupPrevHotkey, gRaiseHotkey, gLowerHotkey, gSwitcherHotkey] {
         if (hk != "")
             try Hotkey(hk, "Off")
     }

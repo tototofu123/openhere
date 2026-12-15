@@ -48,6 +48,8 @@ WriteDefaultConfig(path) {
     "; raise/lower the active window one step in the z-order",
     "raise_hotkey=^!Up",
     "lower_hotkey=^!Down",
+    "; window switcher overlay (all monitors, grouped by monitor)",
+    "switcher_hotkey=^!w",
     "; group tab bar: always = visible while the group exists (recommended)",
     ";                foreground = only while a member is the active window",
     "bar_visibility=always",
@@ -156,6 +158,7 @@ LoadConfig() {
     gAgentQuietProcs := Map()   ; per-process quiet overrides (agent commands)
     gRaiseHotkey := IniReadOr(path, "grouping", "raise_hotkey", "^!Up")
     gLowerHotkey := IniReadOr(path, "grouping", "lower_hotkey", "^!Down")
+    gSwitcherHotkey := IniReadOr(path, "grouping", "switcher_hotkey", "^!w")
     try gDragDwellMs := Max(50, Min(1500, Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))))
     catch
         gDragDwellMs := 400

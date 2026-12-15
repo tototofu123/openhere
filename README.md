@@ -67,6 +67,7 @@ Two more hotkeys:
 | **Ctrl+Alt+S** | Snap the active window into the next free cell of its monitor |
 | **Ctrl+Alt+T** | Flush drifted grid windows on the current monitor into place |
 | **Ctrl+Alt+Up/Down** | Raise/lower the active window one step in the z-order |
+| **Ctrl+Alt+W** | Window switcher: all manageable windows grouped by monitor, arrows + Enter (or double-click) to focus |
 
 ### Protected monitors (v0.4)
 
@@ -219,6 +220,7 @@ AutoHotkey64.exe /ErrorStdOut tools\test-region-live.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-restore.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-groups.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-agents.ahk
+AutoHotkey64.exe /ErrorStdOut tools\test-switcher.ahk
 ```
 
 `tools/test-restore.ahk` checks that dead windows are pruned from the restore watcher without an error.

@@ -29,6 +29,8 @@ QueueDeferred(hwnd, kind, mon := 0, attempt := 0, arg := "", wait := 0, checks :
 MonitorProtected(mon, excludeHwnd) => false
 MenuToggleEnabled(*) {
 }
+ShowWindowSwitcher(*) {
+}
 
 out := ""
 Say(v) {

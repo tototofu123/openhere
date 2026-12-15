@@ -29,6 +29,8 @@ RaiseActiveWindow(*) {
 }
 LowerActiveWindow(*) {
 }
+ShowWindowSwitcher(*) {
+}
 
 out := ""
 Say(v) {
