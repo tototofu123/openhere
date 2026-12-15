@@ -13,7 +13,9 @@
   -MaxAgeMinutes ago AND has had no new descendant since. Fresh trees
   from still-active sessions are kept. It never touches:
     - the opencode processes themselves
-    - Strata (its multi-GB private set is the model load, by design)
+    - Strata and any tree containing it (its multi-GB private set is
+      the model load, by design) - the check scans every descendant,
+      since Strata can sit under a python/cmd wrapper root
     - pwsh/powershell shells (live tool calls)
     - Explorer, WindowsTerminal, ProtonVPN, or anything not rooted
       under an opencode serve process
@@ -85,12 +87,19 @@ $killed = 0; $kept = 0; $skipped = 0
 foreach ($servePid in $servePids) {
     if (-not $children.ContainsKey($servePid)) { continue }
     foreach ($root in $children[$servePid]) {
+        $desc = Descendants $root.ProcessId
         # Never touch OpenCode itself (a TUI can sit under the serve
-        # process), live shells, or the Strata server, whatever their age.
-        if ($root.Name -eq 'opencode.exe' -or $root.Name -match 'pwsh|powershell' -or $root.CommandLine -match 'strata') { $skipped++; continue }
+        # process), live shells, or Strata, whatever their age. The
+        # Strata check scans the WHOLE tree: strata can sit under a
+        # python/cmd wrapper root, and taskkill /T would take it too.
+        $tree = @($root) + $desc
+        $hasStrata = $false
+        foreach ($t in $tree) {
+            if ($t.Name -match '^strata' -or $t.CommandLine -match 'strata') { $hasStrata = $true; break }
+        }
+        if ($hasStrata -or $root.Name -eq 'opencode.exe' -or $root.Name -match 'pwsh|powershell') { $skipped++; continue }
         if ($root.CreationDate -ge $cutoff) { $kept++; continue }
 
-        $desc = Descendants $root.ProcessId
         $newest = $root.CreationDate
         foreach ($d in $desc) { if ($d.CreationDate -gt $newest) { $newest = $d.CreationDate } }
         # A tree still gaining processes belongs to an active session.
