@@ -338,7 +338,19 @@ InstanceWindowMonitor(hwnd) {
 ; ------------------------------------------------------------
 ; Placement
 ; ------------------------------------------------------------
-MoveToMonitor(hwnd, targetMon, isRetry := false) {
+; Effective placement mode for a monitor: [monitors] preset wins over
+; the global [general] placement. "never" is handled by the caller.
+MonitorPlacementMode(monIdx) {
+    global gMonitorModes, gPlacement
+    if (gMonitorModes.Has(monIdx))
+        return gMonitorModes[monIdx]
+    return gPlacement
+}
+
+
+MoveToMonitor(hwnd, targetMon, isRetry := false, mode := "") {
+    global gPlacement
+    placeMode := (mode != "") ? mode : gPlacement
     wa := MonitorWorkArea(targetMon)
     Log("MoveToMonitor " hwnd " mon=" Hex(targetMon) " retry=" isRetry)
     waW := wa.right - wa.left
@@ -361,9 +373,9 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
         ; maximized birth state
         occ := CollectOccupied(targetMon, hwnd, wa)
         grid := DetectGrid(occ, wa)
-        if (gPlacement = "snap")
+        if (placeMode = "snap")
             Log("maximized newborn " hwnd ": occ=" occ.Length " grid=" GridName(grid))
-        if (gPlacement = "snap" && grid != "") {
+        if (placeMode = "snap" && grid != "") {
             regions := FreeRegions(GridCells(grid, wa), occ, GridAllowsMerge(grid, wa))
             for region in regions {
                 WinRestoreGuarded(hwnd)
@@ -372,7 +384,7 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
                 return {l: region.l, t: region.t, r: region.r, b: region.b}
             }
         }
-        if (gPlacement != "snap" || MonitorFromHwnd(hwnd) != targetMon) {
+        if (placeMode != "snap" || MonitorFromHwnd(hwnd) != targetMon) {
             ; keep it maximized, but on the target monitor
             WinRestoreGuarded(hwnd)
             rc := VisibleRect(hwnd)
@@ -399,7 +411,7 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
     }
 
     ; snap: fill the next free slot, otherwise apply crowded-viewport rules
-    if (gPlacement = "snap") {
+    if (placeMode = "snap") {
         proc := StrLower(WinGetProcessName(hwnd))
         isBrowser := IsBrowserProc(proc)
         occAll := CollectOccupied(targetMon, hwnd, wa)
@@ -820,9 +832,16 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
 
     if !targetMon
         return
+    ; Per-monitor preset ([monitors] in the ini) wins over the global
+    ; placement mode for this target screen.
+    monMode := MonitorPlacementMode(MonitorIndexFromHandle(targetMon))
+    if (monMode = "never") {
+        Log("monitor preset never for " hwnd " on " Hex(targetMon) "; leaving it where Windows put it")
+        return
+    }
     ; center mode skips windows already on the right monitor;
     ; snap mode still places them into a free slot
-    if (MonitorFromHwnd(hwnd) = targetMon && gPlacement != "snap")
+    if (MonitorFromHwnd(hwnd) = targetMon && monMode != "snap")
         return
 
     wasOnTarget := (MonitorFromHwnd(hwnd) = targetMon)
@@ -868,7 +887,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         return
     }
     Log("new window " hwnd " (" proc " / " WinGetClass(hwnd) ") rule=" rule)
-    desired := MoveToMonitor(hwnd, targetMon, isRetry)
+    desired := MoveToMonitor(hwnd, targetMon, isRetry, monMode)
     if (desired != "none") {
         gPlaceAt[hwnd] := A_TickCount
         TrackPlacement(hwnd, targetMon, desired)

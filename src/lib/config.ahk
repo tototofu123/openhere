@@ -94,6 +94,12 @@ WriteDefaultConfig(path) {
     "; (fullscreen coverage protects any monitor regardless)",
     "processes=",
     "",
+    "[monitors]",
+    "; per-monitor placement presets (1-based, Windows display order):",
+    ";   snap = tile into slots | center = center only | never = leave alone",
+    "; monitors without a preset use [general] placement",
+    "; 2=center",
+    "",
     "[rules]",
     "; per-app rules win over the global behavior.",
     ";   never        = this app keeps Windows' own placement memory",
@@ -132,6 +138,12 @@ LoadConfig() {
 
     gEnabled := IniReadOr(path, "general", "enabled", "1") = "1"
     gPlacement := IniReadOr(path, "general", "placement", "snap")
+    gMonitorModes := Map()
+    Loop 8 {
+        mv := StrLower(Trim(IniReadOr(path, "monitors", String(A_Index), "")))
+        if (mv = "snap" || mv = "center" || mv = "never")
+            gMonitorModes[A_Index] := mv
+    }
     gDebug := IniReadOr(path, "debug", "log", "0") = "1"
     gLogPath := A_ScriptDir "\openhere.log"
     gGroupHotkey := IniReadOr(path, "grouping", "hotkey", "^!g")

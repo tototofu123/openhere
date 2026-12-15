@@ -9,6 +9,7 @@
 #Include ..\src\lib\groups.ahk
 #Include ..\src\lib\taskbar.ahk
 #Include ..\src\lib\agents.ahk
+#Include ..\src\lib\tray.ahk
 
 ; stubs for parts that live in other modules
 Log(text) {
@@ -27,9 +28,18 @@ ScheduleReassert(hwnd, mon, attempt, desired, checks := 3) {
 QueueDeferred(hwnd, kind, mon := 0, attempt := 0, arg := "", wait := 0, checks := 0, pid := 0) {
 }
 MonitorProtected(mon, excludeHwnd) => false
-MenuToggleEnabled(*) {
-}
 ShowWindowSwitcher(*) {
+}
+ConfigPath() {
+    return A_Temp "\oh-test.ini"
+}
+SetRunAtStartup(enabled) {
+}
+WriteDefaultConfig(path) {
+}
+ApplyRunAtStartup() {
+}
+LoadConfig() {
 }
 
 out := ""
@@ -100,8 +110,9 @@ WriteCmd(text) {
     try FileDelete(gAgentCmdFile)
     FileAppend(text, gAgentCmdFile, "UTF-8")
 }
-WinActivate(hC)
+ActivateForTaskbar(hC)
 Sleep(250)
+Check(WinExist("A") = hC, "foreground window is the fixture window")
 WriteCmd("below Alpha`n")
 PollAgentCommands()
 Sleep(150)
@@ -155,6 +166,22 @@ if (gOk) {
     }
     Check(hasA && hasB, "the group contains the matched windows")
     Ungroup(gGroups[1])
+}
+
+; --- runtime tray icon generation (single-file download has no assets) --
+iconPath := A_Temp "\oh-test-icon.ico"
+Check(WriteStateIcon(iconPath, 0x35, 0xC7, 0x59), "runtime icon generation succeeds")
+if FileExist(iconPath) {
+    Check(FileGetSize(iconPath) = 4286, "generated icon has the expected size")
+    ib := Buffer(6, 0)
+    try {
+        f := FileOpen(iconPath, "r")
+        f.RawRead(ib, 6)
+        f.Close()
+    }
+    Check(NumGet(ib, 2, "UShort") = 1 && NumGet(ib, 4, "UShort") = 1,
+        "generated icon header is a valid one-image ICO")
+    try FileDelete(iconPath)
 }
 
 for g in guis

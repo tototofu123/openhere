@@ -72,6 +72,7 @@ gAgentCmdFile := ""
 gRules := Map()         ; "notepad.exe" -> "cursor" | "never" | "monitor:N"
 gEnabled := true
 gPlacement := "center"
+gMonitorModes := Map()
 gRunAtStartup := true
 gDebug := false
 gLogPath := ""
@@ -101,6 +102,9 @@ gDragSplitRect := 0
 gGroups := []           ; live groups: {members, active, cell, gui, shown, offset, needRender}
 gGroupMode := false     ; grouping mode on = click windows to select
 gGroupEditGrp := 0      ; group being edited (0 = creating new)
+gBarDragGrp := 0
+gBarDragIdx := 0
+gBarDragX := 0
 gGroupNextHotkey := "^!Right"
 gRaiseHotkey := "^!Up"
 gLowerHotkey := "^!Down"

@@ -206,6 +206,7 @@ GroupModeClick() {
         grp.members.Push(w)
         AddOverlay(w)
         grp.needRender := true
+        SaveGroups()
         Log("group member added " w " (" grp.members.Length " members)")
         return
     }
@@ -307,6 +308,7 @@ ConfirmGroup() {
             gui: 0, shown: true, offset: 0, needRender: false}
     RenderBar(grp)
     gGroups.Push(grp)
+    SaveGroups()
     Log("group created: " sel.Length " members in cell " cell.l "," cell.t " (style " gGroupStyle ")")
 }
 
@@ -335,6 +337,7 @@ RenderBar(grp) {
         b1.OnEvent("Click", (*) => (grp.offset := Max(0, grp.offset - 1), grp.needRender := true))
         x += 20
     }
+    grp.tabRects := []
     i := 0
     while (i < vis && grp.offset + i < n) {
         idx := grp.offset + i + 1
@@ -344,6 +347,8 @@ RenderBar(grp) {
         color := (idx = grp.active) ? "4FC1FF" : "B4B4B4"
         tab := g.Add("Text", "x" x " y4 w" tabW " h18 Center c" color, title)
         tab.OnEvent("Click", ActivateMember.Bind(grp, idx))
+        grp.tabRects.Push({idx: idx, l: grp.cell.l + x, r: grp.cell.l + x + tabW,
+                           t: grp.cell.t, b: grp.cell.t + 26})
         x += tabW + 2
         i++
     }
@@ -375,6 +380,66 @@ ActivateMember(grp, idx, *) {
 }
 
 
+; Move a member to a new tab position (1-based), remapping the speaker.
+ReorderMember(grp, fromIdx, toIdx) {
+    n := grp.members.Length
+    if (fromIdx < 1 || fromIdx > n || toIdx < 1 || toIdx > n || fromIdx = toIdx)
+        return
+    m := grp.members[fromIdx]
+    grp.members.RemoveAt(fromIdx)
+    grp.members.InsertAt(toIdx, m)
+    if (grp.active = fromIdx)
+        grp.active := toIdx
+    else if (fromIdx < grp.active && grp.active <= toIdx)
+        grp.active -= 1
+    else if (toIdx <= grp.active && grp.active < fromIdx)
+        grp.active += 1
+    grp.needRender := true
+    SaveGroups()
+    Log("group tab reordered: " fromIdx " -> " toIdx)
+}
+
+
+; Dragging a tab left/right reorders it. Mouse-down records the tab
+; under the cursor (screen rects from the last render); mouse-up
+; drops it at the position implied by the cursor, or does nothing
+; when the pointer barely moved (the normal Click still activates).
+BarMouseDown(wParam, lParam, msg, hwnd) {
+    global gGroups, gBarDragGrp, gBarDragIdx, gBarDragX
+    pt := CursorPoint()
+    for grp in gGroups {
+        if !grp.HasOwnProp("tabRects")
+            continue
+        for tr in grp.tabRects {
+            if (pt.x >= tr.l && pt.x <= tr.r && pt.y >= tr.t && pt.y <= tr.b) {
+                gBarDragGrp := grp
+                gBarDragIdx := tr.idx
+                gBarDragX := pt.x
+                return
+            }
+        }
+    }
+}
+
+
+BarMouseUp(wParam, lParam, msg, hwnd) {
+    global gBarDragGrp, gBarDragIdx, gBarDragX
+    if !gBarDragGrp
+        return
+    grp := gBarDragGrp, fromIdx := gBarDragIdx, startX := gBarDragX
+    gBarDragGrp := 0, gBarDragIdx := 0, gBarDragX := 0
+    pt := CursorPoint()
+    if (Abs(pt.x - startX) < 16)
+        return   ; it was a click, not a drag: the tab Click handler runs
+    toIdx := fromIdx
+    for tr in grp.tabRects {
+        if (pt.x > (tr.l + tr.r) // 2)
+            toIdx := tr.idx
+    }
+    ReorderMember(grp, fromIdx, toIdx)
+}
+
+
 RemoveMember(grp, idx) {
     global
     h := grp.members[idx]
@@ -387,6 +452,7 @@ RemoveMember(grp, idx) {
         return
     }
     grp.needRender := true
+    SaveGroups()
 }
 
 
@@ -397,6 +463,7 @@ Ungroup(grp) {
             gGroups.RemoveAt(i)
             break
         }
+    SaveGroups()
     try grp.gui.Destroy()
     grp.gui := 0
     grp.shown := false
@@ -426,12 +493,138 @@ GroupCleanupExit(*) {
 }
 
 
+; ------------------------------------------------------------
+; Persistence: groups survive an OpenHere restart. Members are
+; matched by pid + title (pid alone collides for multi-window apps
+; like Windows Terminal; title alone collides across apps). A member
+; already matched once in this restore is not reused for the next.
+; ------------------------------------------------------------
+GroupsPath() {
+    return A_ScriptDir "\openhere.groups"
+}
+
+
+SanitizeGroupTitle(t) {
+    t := StrReplace(t, "`t", " ")
+    t := StrReplace(t, "`r", " ")
+    t := StrReplace(t, "`n", " ")
+    return t
+}
+
+
+SaveGroups() {
+    global gGroups
+    path := GroupsPath()
+    if (gGroups.Length = 0) {
+        try FileDelete(path)
+        return
+    }
+    text := "v1`n"
+    for grp in gGroups {
+        text .= "group`t" grp.cell.l "," grp.cell.t "," grp.cell.r "," grp.cell.b "`t" grp.active "`n"
+        for m in grp.members
+            text .= "member`t" WindowPid(m) "`t" SanitizeGroupTitle(WinGetTitle(m)) "`n"
+        text .= "end`n"
+    }
+    try {
+        f := FileOpen(path, "w", "UTF-8")
+        f.Write(text)
+        f.Close()
+    }
+}
+
+
+RestoreGroups() {
+    global gGroups
+    path := GroupsPath()
+    if !FileExist(path)
+        return
+    content := ""
+    try content := FileRead(path)
+    if (content = "")
+        return
+    raw := []
+    cur := 0
+    Loop Parse, content, "`n", "`r" {
+        parts := StrSplit(A_LoopField, "`t")
+        if (parts.Length = 0)
+            continue
+        if (parts[1] = "group" && parts.Length >= 3) {
+            cur := {cellStr: parts[2], active: Integer(parts[3]), members: []}
+        } else if (parts[1] = "member" && cur && parts.Length >= 3) {
+            cur.members.Push({pid: Integer(parts[2]), title: parts[3]})
+        } else if (parts[1] = "end" && cur) {
+            raw.Push(cur)
+            cur := 0
+        }
+    }
+    restored := 0
+    for rg in raw {
+        hwnds := []
+        used := Map()
+        for mem in rg.members {
+            found := 0
+            for h in WinGetList() {
+                if (used.Has(h) || !DllCall("IsWindow", "ptr", h))
+                    continue
+                try {
+                    if (WindowPid(h) = mem.pid && SanitizeGroupTitle(WinGetTitle(h)) = mem.title) {
+                        found := h
+                        break
+                    }
+                }
+            }
+            if !found {
+                ; pid changed across a reboot: unique title match only
+                cand := 0, count := 0
+                for h in WinGetList() {
+                    if (used.Has(h) || !DllCall("IsWindow", "ptr", h))
+                        continue
+                    try {
+                        if (SanitizeGroupTitle(WinGetTitle(h)) = mem.title && mem.title != "") {
+                            cand := h
+                            count++
+                        }
+                    }
+                }
+                if (count = 1)
+                    found := cand
+            }
+            if found {
+                hwnds.Push(found)
+                used[found] := true
+            }
+        }
+        if (hwnds.Length < 2)
+            continue
+        cell := 0
+        nums := StrSplit(rg.cellStr, ",")
+        if (nums.Length = 4) {
+            try cell := {l: Integer(nums[1]), t: Integer(nums[2]), r: Integer(nums[3]), b: Integer(nums[4])}
+        }
+        if (!cell || cell.r <= cell.l || cell.b <= cell.t) {
+            rc0 := VisibleRect(hwnds[1])
+            cell := {l: rc0.left, t: rc0.top, r: rc0.right, b: rc0.bottom}
+        }
+        act := Max(1, Min(rg.active, hwnds.Length))
+        grp := {members: hwnds, active: act, cell: cell,
+                gui: 0, shown: true, offset: 0, needRender: false}
+        try RenderBar(grp)
+        gGroups.Push(grp)
+        restored++
+    }
+    if restored
+        Log("restored " restored " group(s) from disk")
+}
+
+
 MaintainGroups() {
     global gGroups, gBarVisibility
     if (gGroups.Length = 0)
         return
     fg := WinExist("A")
     alive := []
+    grpChanged := false
     for grp in gGroups {
         live := []
         for m in grp.members
@@ -487,6 +680,7 @@ MaintainGroups() {
                     if (idx2 = grp.active)
                         newActive := kept.Length
                 } else {
+                    grpChanged := true
                     Log("group member " m " moved out of the group cell; removed")
                 }
             }
@@ -497,12 +691,14 @@ MaintainGroups() {
                 || Abs(main.rect.right - grp.cell.r) > 4 || Abs(main.rect.bottom - grp.cell.b) > 4) {
                 grp.cell := {l: main.rect.left, t: main.rect.top, r: main.rect.right, b: main.rect.bottom}
                 grp.needRender := true
+                grpChanged := true
             }
         }
         if (grp.members.Length < 2) {
             try grp.gui.Destroy()
             grp.gui := 0
             grp.shown := false
+            grpChanged := true
             Log("group dissolved (" grp.members.Length " member(s) left)")
             continue
         }
@@ -533,4 +729,6 @@ MaintainGroups() {
         alive.Push(grp)
     }
     gGroups := alive
+    if grpChanged
+        SaveGroups()
 }

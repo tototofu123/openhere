@@ -18,6 +18,7 @@ WinRestoreGuarded(hwnd) {
 }
 IsPopupDialog(hwnd) => false
 IsAgentWindow(hwnd) => false
+MonitorIndexFromHandle(hMon) => 1
 AgentQuietApplies(proc) => true
 QuietAgentWindow(hwnd, mon) {
 }
@@ -242,6 +243,15 @@ arc := VisibleRect(ah)
 Check(gPlaced.Has(ah) && gPlaced[ah].desired.r = arc.right && gPlaced[ah].desired.b = arc.bottom,
     "the shape the app actually kept replaces the slot we wanted")
 try ag.Destroy()
+
+; --- per-monitor placement presets -------------------------------------
+gPlacement := "snap"
+gMonitorModes := Map()
+gMonitorModes[2] := "center"
+gMonitorModes[3] := "never"
+Check(MonitorPlacementMode(1) = "snap", "no preset falls back to the global placement")
+Check(MonitorPlacementMode(2) = "center", "a monitor preset wins over the global placement")
+Check(MonitorPlacementMode(3) = "never", "a never preset is honored")
 
 Say("failures=" fail)
 FileAppend(out, A_Temp "\oh-test-bounce.txt")

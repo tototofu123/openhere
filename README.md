@@ -251,7 +251,8 @@ The AHK launcher is a GUI program, so a shell that waits for it needs `Start-Pro
 - **v1.0.7** — dropping onto a maximized or fullscreen browser no longer squeezes the dropped window into a 320px stick: the partner is left untouched and the dropped window occupies its half over it; automatic splits that would sliver a newcomer fall back instead. Done.
 - **v1.0.8** — audit round 3 and drag polish: cursor-owner split selection, dwell clock at drag activation, warmup destroy hook, taskbar focus guard; free regions pick the largest fully-free ladder slot (the middle band is reachable again as 1/3), and a super-fast flick toward a screen edge takes the fine half on that side. Done.
 - **v1.1.0** — grouping revival (bar follows the stack, swallowed selection clicks, Ctrl+Alt+arrows cycling, live membership editing), agent control v2 (`below`/`above`/`focus`/`snap`/`group` commands, proc/pid matching, raise/lower hotkeys), virtual-desktop awareness via IVirtualDesktopManager, and a window switcher overlay (Ctrl+Alt+W). Done.
-- **later** — per-group persistence across restarts, drag-to-reorder tabs, per-monitor snap-style presets, experimental shell-surface following (Start/search).
+- **v1.2.0** — groups persist across restarts, drag group tabs to reorder, per-monitor placement presets, runtime-generated tray icons for standalone downloads, CI validation. Done.
+- **later** — experimental shell-surface following (Start/search).
 
 ## Origin
 

@@ -89,6 +89,7 @@ gAgentCmdFile := ""
 gRules := Map()         ; "notepad.exe" -> "cursor" | "never" | "monitor:N"
 gEnabled := true
 gPlacement := "center"
+gMonitorModes := Map()  ; monitor index -> snap|center|never ([monitors] presets)
 gRunAtStartup := true
 gDebug := false
 gLogPath := ""
@@ -119,6 +120,9 @@ gDragSplitRect := 0       ; the half that occupant keeps
 gGroups := []           ; live groups: {members, active, cell, gui, shown, offset, needRender}
 gGroupMode := false     ; grouping mode on = click windows to select
 gGroupEditGrp := 0      ; group being edited in group mode (0 = creating a new group)
+gBarDragGrp := 0        ; group whose tab is being drag-reordered
+gBarDragIdx := 0
+gBarDragX := 0
 gGroupSel := []         ; selection order
 gGroupOverlays := Map() ; hwnd -> highlight gui
 gGroupBanner := 0
@@ -167,9 +171,12 @@ SetTimer(Watchdog, 400)   ; drains the deferred re-check / re-assert queue + gro
 SetTimer(DragWatch, 60)   ; track live drags, suspend placement, snap on drop
 SetTimer(WatchUserShape, 60)   ; a window the user is resizing is theirs, not ours
 WarmupSeen()   ; never treat the windows you already had as "new" on launch
+RestoreGroups()   ; groups saved by a previous run (matched by pid+title)
 SetTimer(SweepNewWindows, 700)   ; hook fallback: catch windows the hook missed
 RegisterHotkeys()
 OnExit(GroupCleanupExit)   ; restore minimized group members on quit
+OnMessage(0x201, BarMouseDown)   ; tab drag-reorder tracking
+OnMessage(0x202, BarMouseUp)
 ; Tray left-click toggle lives in BuildTray (ClickCount=1 + Default item).
 ; Do NOT also register OnMessage(0x404): the menu fires on WM_LBUTTONDOWN
 ; and an OnMessage UP handler would toggle a second time per click.

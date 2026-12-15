@@ -117,6 +117,41 @@ if grp && gGroups.Length = 1 {
     Check(!still && grp.members.Length = 2, "the dragged-out member leaves, the rest stay")
 }
 
+; --- persistence: groups survive a simulated restart ---------------------
+if grp && gGroups.Length = 1 {
+    expMembers := grp.members.Clone()
+    try grp.gui.Destroy()
+    gGroups := []
+    RestoreGroups()
+    Sleep(200)
+    Check(gGroups.Length = 1, "saved group is restored after restart")
+    if (gGroups.Length = 1) {
+        grp := gGroups[1]
+        sameSet := (grp.members.Length = expMembers.Length)
+        for em in expMembers {
+            foundM := false
+            for m in grp.members
+                if (m = em)
+                    foundM := true
+            if !foundM
+                sameSet := false
+        }
+        Check(sameSet, "restored group holds the same windows")
+    }
+}
+
+; --- tab reorder remaps members and the speaker ---------------------------
+fake1 := {members: [11, 22, 33, 44], active: 1}
+ReorderMember(fake1, 1, 3)
+Check(fake1.members[1] = 22 && fake1.members[2] = 33 && fake1.members[3] = 11 && fake1.members[4] = 44 && fake1.active = 3,
+    "reordering forward moves the tab to its new position")
+fake2 := {members: [11, 22, 33, 44], active: 4}
+ReorderMember(fake2, 4, 2)
+Check(fake2.members[2] = 44 && fake2.active = 2, "reordering backward moves the tab and the speaker with it")
+fake3 := {members: [11, 22, 33, 44], active: 3}
+ReorderMember(fake3, 1, 4)
+Check(fake3.members[4] = 11 && fake3.active = 2, "members between from and to shift toward the gap")
+
 ; --- keyboard cycling switches the speaker -----------------------------
 if grp && gGroups.Length = 1 {
     WinActivate(grp.members[grp.active])
@@ -152,6 +187,7 @@ if grp && gGroups.Length = 1 {
     Sleep(150)
     Check(WinGetMinMax(prevActive) != -1, "ungroup restores minimized members")
     Check(gGroups.Length = 0, "ungroup dissolves the group")
+    Check(!FileExist(GroupsPath()), "dissolving the last group removes the persistence file")
 }
 
 for g in guis

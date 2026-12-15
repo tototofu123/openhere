@@ -1,0 +1,48 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build single file
+        shell: pwsh
+        run: ./tools/build-single.ps1
+
+      - name: Check dist is current
+        shell: pwsh
+        run: |
+          if (git diff --quiet -- dist/OpenHere.ahk) {
+            Write-Host "dist/OpenHere.ahk is current"
+          } else {
+            Write-Error "dist/OpenHere.ahk is stale; run tools/build-single.ps1 and commit"
+            git diff --stat -- dist/OpenHere.ahk
+            exit 1
+          }
+
+      - name: Install AutoHotkey
+        shell: pwsh
+        run: choco install autohotkey -y --no-progress
+
+      - name: Validate scripts
+        shell: pwsh
+        run: |
+          $ahk = "C:\Program Files\AutoHotkey\AutoHotkey64.exe"
+          if (-not (Test-Path $ahk)) {
+            $cmd = Get-Command AutoHotkey64.exe -ErrorAction SilentlyContinue
+            if (-not $cmd) { Write-Error "AutoHotkey64.exe not found after install"; exit 1 }
+            $ahk = $cmd.Source
+          }
+          foreach ($f in @("src\OpenHere.ahk", "dist\OpenHere.ahk")) {
+            $err = & $ahk /ErrorStdOut /validate $f 2>&1
+            if ($err) {
+              Write-Error "$f failed validation:`n$err"
+              exit 1
+            }
+            Write-Host "$f valid"
+          }

@@ -6,6 +6,7 @@
 ; ------------------------------------------------------------
 BuildTray() {
     global
+    EnsureRuntimeIcons()
     A_IconTip := "OpenHere — apps open where you are"
 
     A_TrayMenu.Delete()
@@ -75,6 +76,68 @@ LatestIcon(prefix) {
         }
     }
     return best
+}
+
+
+; The single-file download has no assets folder next to it, so the
+; state-colored tray icon would silently fall back to the default
+; AutoHotkey icon. Generate plain state icons (green on / red off,
+; white inset so state is not color alone) on first run when the
+; shipped assets are absent. Real assets always win when present.
+WriteStateIcon(path, r, g, b) {
+    size := 32
+    header := 22, info := 40
+    pixels := size * size * 4
+    maskRow := ((size + 31) // 32) * 4
+    mask := maskRow * size
+    total := header + info + pixels + mask
+    buf := Buffer(total, 0)
+    NumPut("UShort", 1, buf, 2)                 ; ICONDIR type = icon
+    NumPut("UShort", 1, buf, 4)                 ; count
+    NumPut("UChar", size, buf, 6)               ; width
+    NumPut("UChar", size, buf, 7)               ; height
+    NumPut("UShort", 1, buf, 10)                ; planes (entry offset 10)
+    NumPut("UShort", 32, buf, 12)               ; bit count
+    NumPut("UInt", info + pixels + mask, buf, 14)
+    NumPut("UInt", header, buf, 18)
+    NumPut("UInt", info, buf, 22)               ; BITMAPINFOHEADER size
+    NumPut("Int", size, buf, 26)                ; width
+    NumPut("Int", size * 2, buf, 30)            ; height (XOR + AND)
+    NumPut("UShort", 1, buf, 34)                ; planes
+    NumPut("UShort", 32, buf, 36)               ; bit count
+    off := header + info
+    Loop size {
+        y := A_Index - 1
+        Loop size {
+            x := A_Index - 1
+            inset := (x < 6 || x >= size - 6 || y < 6 || y >= size - 6)
+            cr := inset ? 255 : r, cg := inset ? 255 : g, cb := inset ? 255 : b
+            NumPut("UChar", cb, buf, off)
+            NumPut("UChar", cg, buf, off + 1)
+            NumPut("UChar", cr, buf, off + 2)
+            NumPut("UChar", 255, buf, off + 3)
+            off += 4
+        }
+    }
+    try {
+        FileAppend(buf, path)   ; Buffer writes raw bytes (FileOpen "wb" rejected here)
+        return true
+    }
+    return false
+}
+
+
+EnsureRuntimeIcons() {
+    dir := A_ScriptDir "\assets"
+    try DirCreate(dir)
+    if (!LatestIcon("tray-on-") && WriteStateIcon(dir "\tray-on-runtime.ico", 0x35, 0xC7, 0x59))
+        Log("runtime tray-on icon generated (no assets folder found)")
+    if (!LatestIcon("tray-off-") && WriteStateIcon(dir "\tray-off-runtime.ico", 0xE0, 0x3C, 0x31))
+        Log("runtime tray-off icon generated (no assets folder found)")
+    if (!LatestIcon("desktop-on-") && WriteStateIcon(dir "\desktop-on-runtime.ico", 0x35, 0xC7, 0x59))
+        Log("runtime desktop-on icon generated")
+    if (!LatestIcon("desktop-off-") && WriteStateIcon(dir "\desktop-off-runtime.ico", 0xE0, 0x3C, 0x31))
+        Log("runtime desktop-off icon generated")
 }
 
 

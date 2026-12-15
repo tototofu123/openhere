@@ -89,6 +89,7 @@ gAgentCmdFile := ""
 gRules := Map()         ; "notepad.exe" -> "cursor" | "never" | "monitor:N"
 gEnabled := true
 gPlacement := "center"
+gMonitorModes := Map()  ; monitor index -> snap|center|never ([monitors] presets)
 gRunAtStartup := true
 gDebug := false
 gLogPath := ""
@@ -119,6 +120,9 @@ gDragSplitRect := 0       ; the half that occupant keeps
 gGroups := []           ; live groups: {members, active, cell, gui, shown, offset, needRender}
 gGroupMode := false     ; grouping mode on = click windows to select
 gGroupEditGrp := 0      ; group being edited in group mode (0 = creating a new group)
+gBarDragGrp := 0        ; group whose tab is being drag-reordered
+gBarDragIdx := 0
+gBarDragX := 0
 gGroupSel := []         ; selection order
 gGroupOverlays := Map() ; hwnd -> highlight gui
 gGroupBanner := 0
@@ -238,6 +242,12 @@ WriteDefaultConfig(path) {
     "; (fullscreen coverage protects any monitor regardless)",
     "processes=",
     "",
+    "[monitors]",
+    "; per-monitor placement presets (1-based, Windows display order):",
+    ";   snap = tile into slots | center = center only | never = leave alone",
+    "; monitors without a preset use [general] placement",
+    "; 2=center",
+    "",
     "[rules]",
     "; per-app rules win over the global behavior.",
     ";   never        = this app keeps Windows' own placement memory",
@@ -276,6 +286,12 @@ LoadConfig() {
 
     gEnabled := IniReadOr(path, "general", "enabled", "1") = "1"
     gPlacement := IniReadOr(path, "general", "placement", "snap")
+    gMonitorModes := Map()
+    Loop 8 {
+        mv := StrLower(Trim(IniReadOr(path, "monitors", String(A_Index), "")))
+        if (mv = "snap" || mv = "center" || mv = "never")
+            gMonitorModes[A_Index] := mv
+    }
     gDebug := IniReadOr(path, "debug", "log", "0") = "1"
     gLogPath := A_ScriptDir "\openhere.log"
     gGroupHotkey := IniReadOr(path, "grouping", "hotkey", "^!g")
@@ -1982,7 +1998,19 @@ InstanceWindowMonitor(hwnd) {
 ; ------------------------------------------------------------
 ; Placement
 ; ------------------------------------------------------------
-MoveToMonitor(hwnd, targetMon, isRetry := false) {
+; Effective placement mode for a monitor: [monitors] preset wins over
+; the global [general] placement. "never" is handled by the caller.
+MonitorPlacementMode(monIdx) {
+    global gMonitorModes, gPlacement
+    if (gMonitorModes.Has(monIdx))
+        return gMonitorModes[monIdx]
+    return gPlacement
+}
+
+
+MoveToMonitor(hwnd, targetMon, isRetry := false, mode := "") {
+    global gPlacement
+    placeMode := (mode != "") ? mode : gPlacement
     wa := MonitorWorkArea(targetMon)
     Log("MoveToMonitor " hwnd " mon=" Hex(targetMon) " retry=" isRetry)
     waW := wa.right - wa.left
@@ -2005,9 +2033,9 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
         ; maximized birth state
         occ := CollectOccupied(targetMon, hwnd, wa)
         grid := DetectGrid(occ, wa)
-        if (gPlacement = "snap")
+        if (placeMode = "snap")
             Log("maximized newborn " hwnd ": occ=" occ.Length " grid=" GridName(grid))
-        if (gPlacement = "snap" && grid != "") {
+        if (placeMode = "snap" && grid != "") {
             regions := FreeRegions(GridCells(grid, wa), occ, GridAllowsMerge(grid, wa))
             for region in regions {
                 WinRestoreGuarded(hwnd)
@@ -2016,7 +2044,7 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
                 return {l: region.l, t: region.t, r: region.r, b: region.b}
             }
         }
-        if (gPlacement != "snap" || MonitorFromHwnd(hwnd) != targetMon) {
+        if (placeMode != "snap" || MonitorFromHwnd(hwnd) != targetMon) {
             ; keep it maximized, but on the target monitor
             WinRestoreGuarded(hwnd)
             rc := VisibleRect(hwnd)
@@ -2043,7 +2071,7 @@ MoveToMonitor(hwnd, targetMon, isRetry := false) {
     }
 
     ; snap: fill the next free slot, otherwise apply crowded-viewport rules
-    if (gPlacement = "snap") {
+    if (placeMode = "snap") {
         proc := StrLower(WinGetProcessName(hwnd))
         isBrowser := IsBrowserProc(proc)
         occAll := CollectOccupied(targetMon, hwnd, wa)
@@ -2464,9 +2492,16 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
 
     if !targetMon
         return
+    ; Per-monitor preset ([monitors] in the ini) wins over the global
+    ; placement mode for this target screen.
+    monMode := MonitorPlacementMode(MonitorIndexFromHandle(targetMon))
+    if (monMode = "never") {
+        Log("monitor preset never for " hwnd " on " Hex(targetMon) "; leaving it where Windows put it")
+        return
+    }
     ; center mode skips windows already on the right monitor;
     ; snap mode still places them into a free slot
-    if (MonitorFromHwnd(hwnd) = targetMon && gPlacement != "snap")
+    if (MonitorFromHwnd(hwnd) = targetMon && monMode != "snap")
         return
 
     wasOnTarget := (MonitorFromHwnd(hwnd) = targetMon)
@@ -2512,7 +2547,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         return
     }
     Log("new window " hwnd " (" proc " / " WinGetClass(hwnd) ") rule=" rule)
-    desired := MoveToMonitor(hwnd, targetMon, isRetry)
+    desired := MoveToMonitor(hwnd, targetMon, isRetry, monMode)
     if (desired != "none") {
         gPlaceAt[hwnd] := A_TickCount
         TrackPlacement(hwnd, targetMon, desired)
@@ -3487,6 +3522,7 @@ CancelDrag() {
 ; ------------------------------------------------------------
 BuildTray() {
     global
+    EnsureRuntimeIcons()
     A_IconTip := "OpenHere — apps open where you are"
 
     A_TrayMenu.Delete()
@@ -3556,6 +3592,68 @@ LatestIcon(prefix) {
         }
     }
     return best
+}
+
+
+; The single-file download has no assets folder next to it, so the
+; state-colored tray icon would silently fall back to the default
+; AutoHotkey icon. Generate plain state icons (green on / red off,
+; white inset so state is not color alone) on first run when the
+; shipped assets are absent. Real assets always win when present.
+WriteStateIcon(path, r, g, b) {
+    size := 32
+    header := 22, info := 40
+    pixels := size * size * 4
+    maskRow := ((size + 31) // 32) * 4
+    mask := maskRow * size
+    total := header + info + pixels + mask
+    buf := Buffer(total, 0)
+    NumPut("UShort", 1, buf, 2)                 ; ICONDIR type = icon
+    NumPut("UShort", 1, buf, 4)                 ; count
+    NumPut("UChar", size, buf, 6)               ; width
+    NumPut("UChar", size, buf, 7)               ; height
+    NumPut("UShort", 1, buf, 10)                ; planes (entry offset 10)
+    NumPut("UShort", 32, buf, 12)               ; bit count
+    NumPut("UInt", info + pixels + mask, buf, 14)
+    NumPut("UInt", header, buf, 18)
+    NumPut("UInt", info, buf, 22)               ; BITMAPINFOHEADER size
+    NumPut("Int", size, buf, 26)                ; width
+    NumPut("Int", size * 2, buf, 30)            ; height (XOR + AND)
+    NumPut("UShort", 1, buf, 34)                ; planes
+    NumPut("UShort", 32, buf, 36)               ; bit count
+    off := header + info
+    Loop size {
+        y := A_Index - 1
+        Loop size {
+            x := A_Index - 1
+            inset := (x < 6 || x >= size - 6 || y < 6 || y >= size - 6)
+            cr := inset ? 255 : r, cg := inset ? 255 : g, cb := inset ? 255 : b
+            NumPut("UChar", cb, buf, off)
+            NumPut("UChar", cg, buf, off + 1)
+            NumPut("UChar", cr, buf, off + 2)
+            NumPut("UChar", 255, buf, off + 3)
+            off += 4
+        }
+    }
+    try {
+        FileAppend(buf, path)   ; Buffer writes raw bytes (FileOpen "wb" rejected here)
+        return true
+    }
+    return false
+}
+
+
+EnsureRuntimeIcons() {
+    dir := A_ScriptDir "\assets"
+    try DirCreate(dir)
+    if (!LatestIcon("tray-on-") && WriteStateIcon(dir "\tray-on-runtime.ico", 0x35, 0xC7, 0x59))
+        Log("runtime tray-on icon generated (no assets folder found)")
+    if (!LatestIcon("tray-off-") && WriteStateIcon(dir "\tray-off-runtime.ico", 0xE0, 0x3C, 0x31))
+        Log("runtime tray-off icon generated (no assets folder found)")
+    if (!LatestIcon("desktop-on-") && WriteStateIcon(dir "\desktop-on-runtime.ico", 0x35, 0xC7, 0x59))
+        Log("runtime desktop-on icon generated")
+    if (!LatestIcon("desktop-off-") && WriteStateIcon(dir "\desktop-off-runtime.ico", 0xE0, 0x3C, 0x31))
+        Log("runtime desktop-off icon generated")
 }
 
 
@@ -3924,6 +4022,7 @@ GroupModeClick() {
         grp.members.Push(w)
         AddOverlay(w)
         grp.needRender := true
+        SaveGroups()
         Log("group member added " w " (" grp.members.Length " members)")
         return
     }
@@ -4025,6 +4124,7 @@ ConfirmGroup() {
             gui: 0, shown: true, offset: 0, needRender: false}
     RenderBar(grp)
     gGroups.Push(grp)
+    SaveGroups()
     Log("group created: " sel.Length " members in cell " cell.l "," cell.t " (style " gGroupStyle ")")
 }
 
@@ -4053,6 +4153,7 @@ RenderBar(grp) {
         b1.OnEvent("Click", (*) => (grp.offset := Max(0, grp.offset - 1), grp.needRender := true))
         x += 20
     }
+    grp.tabRects := []
     i := 0
     while (i < vis && grp.offset + i < n) {
         idx := grp.offset + i + 1
@@ -4062,6 +4163,8 @@ RenderBar(grp) {
         color := (idx = grp.active) ? "4FC1FF" : "B4B4B4"
         tab := g.Add("Text", "x" x " y4 w" tabW " h18 Center c" color, title)
         tab.OnEvent("Click", ActivateMember.Bind(grp, idx))
+        grp.tabRects.Push({idx: idx, l: grp.cell.l + x, r: grp.cell.l + x + tabW,
+                           t: grp.cell.t, b: grp.cell.t + 26})
         x += tabW + 2
         i++
     }
@@ -4093,6 +4196,66 @@ ActivateMember(grp, idx, *) {
 }
 
 
+; Move a member to a new tab position (1-based), remapping the speaker.
+ReorderMember(grp, fromIdx, toIdx) {
+    n := grp.members.Length
+    if (fromIdx < 1 || fromIdx > n || toIdx < 1 || toIdx > n || fromIdx = toIdx)
+        return
+    m := grp.members[fromIdx]
+    grp.members.RemoveAt(fromIdx)
+    grp.members.InsertAt(toIdx, m)
+    if (grp.active = fromIdx)
+        grp.active := toIdx
+    else if (fromIdx < grp.active && grp.active <= toIdx)
+        grp.active -= 1
+    else if (toIdx <= grp.active && grp.active < fromIdx)
+        grp.active += 1
+    grp.needRender := true
+    SaveGroups()
+    Log("group tab reordered: " fromIdx " -> " toIdx)
+}
+
+
+; Dragging a tab left/right reorders it. Mouse-down records the tab
+; under the cursor (screen rects from the last render); mouse-up
+; drops it at the position implied by the cursor, or does nothing
+; when the pointer barely moved (the normal Click still activates).
+BarMouseDown(wParam, lParam, msg, hwnd) {
+    global gGroups, gBarDragGrp, gBarDragIdx, gBarDragX
+    pt := CursorPoint()
+    for grp in gGroups {
+        if !grp.HasOwnProp("tabRects")
+            continue
+        for tr in grp.tabRects {
+            if (pt.x >= tr.l && pt.x <= tr.r && pt.y >= tr.t && pt.y <= tr.b) {
+                gBarDragGrp := grp
+                gBarDragIdx := tr.idx
+                gBarDragX := pt.x
+                return
+            }
+        }
+    }
+}
+
+
+BarMouseUp(wParam, lParam, msg, hwnd) {
+    global gBarDragGrp, gBarDragIdx, gBarDragX
+    if !gBarDragGrp
+        return
+    grp := gBarDragGrp, fromIdx := gBarDragIdx, startX := gBarDragX
+    gBarDragGrp := 0, gBarDragIdx := 0, gBarDragX := 0
+    pt := CursorPoint()
+    if (Abs(pt.x - startX) < 16)
+        return   ; it was a click, not a drag: the tab Click handler runs
+    toIdx := fromIdx
+    for tr in grp.tabRects {
+        if (pt.x > (tr.l + tr.r) // 2)
+            toIdx := tr.idx
+    }
+    ReorderMember(grp, fromIdx, toIdx)
+}
+
+
 RemoveMember(grp, idx) {
     global
     h := grp.members[idx]
@@ -4105,6 +4268,7 @@ RemoveMember(grp, idx) {
         return
     }
     grp.needRender := true
+    SaveGroups()
 }
 
 
@@ -4115,6 +4279,7 @@ Ungroup(grp) {
             gGroups.RemoveAt(i)
             break
         }
+    SaveGroups()
     try grp.gui.Destroy()
     grp.gui := 0
     grp.shown := false
@@ -4144,12 +4309,138 @@ GroupCleanupExit(*) {
 }
 
 
+; ------------------------------------------------------------
+; Persistence: groups survive an OpenHere restart. Members are
+; matched by pid + title (pid alone collides for multi-window apps
+; like Windows Terminal; title alone collides across apps). A member
+; already matched once in this restore is not reused for the next.
+; ------------------------------------------------------------
+GroupsPath() {
+    return A_ScriptDir "\openhere.groups"
+}
+
+
+SanitizeGroupTitle(t) {
+    t := StrReplace(t, "`t", " ")
+    t := StrReplace(t, "`r", " ")
+    t := StrReplace(t, "`n", " ")
+    return t
+}
+
+
+SaveGroups() {
+    global gGroups
+    path := GroupsPath()
+    if (gGroups.Length = 0) {
+        try FileDelete(path)
+        return
+    }
+    text := "v1`n"
+    for grp in gGroups {
+        text .= "group`t" grp.cell.l "," grp.cell.t "," grp.cell.r "," grp.cell.b "`t" grp.active "`n"
+        for m in grp.members
+            text .= "member`t" WindowPid(m) "`t" SanitizeGroupTitle(WinGetTitle(m)) "`n"
+        text .= "end`n"
+    }
+    try {
+        f := FileOpen(path, "w", "UTF-8")
+        f.Write(text)
+        f.Close()
+    }
+}
+
+
+RestoreGroups() {
+    global gGroups
+    path := GroupsPath()
+    if !FileExist(path)
+        return
+    content := ""
+    try content := FileRead(path)
+    if (content = "")
+        return
+    raw := []
+    cur := 0
+    Loop Parse, content, "`n", "`r" {
+        parts := StrSplit(A_LoopField, "`t")
+        if (parts.Length = 0)
+            continue
+        if (parts[1] = "group" && parts.Length >= 3) {
+            cur := {cellStr: parts[2], active: Integer(parts[3]), members: []}
+        } else if (parts[1] = "member" && cur && parts.Length >= 3) {
+            cur.members.Push({pid: Integer(parts[2]), title: parts[3]})
+        } else if (parts[1] = "end" && cur) {
+            raw.Push(cur)
+            cur := 0
+        }
+    }
+    restored := 0
+    for rg in raw {
+        hwnds := []
+        used := Map()
+        for mem in rg.members {
+            found := 0
+            for h in WinGetList() {
+                if (used.Has(h) || !DllCall("IsWindow", "ptr", h))
+                    continue
+                try {
+                    if (WindowPid(h) = mem.pid && SanitizeGroupTitle(WinGetTitle(h)) = mem.title) {
+                        found := h
+                        break
+                    }
+                }
+            }
+            if !found {
+                ; pid changed across a reboot: unique title match only
+                cand := 0, count := 0
+                for h in WinGetList() {
+                    if (used.Has(h) || !DllCall("IsWindow", "ptr", h))
+                        continue
+                    try {
+                        if (SanitizeGroupTitle(WinGetTitle(h)) = mem.title && mem.title != "") {
+                            cand := h
+                            count++
+                        }
+                    }
+                }
+                if (count = 1)
+                    found := cand
+            }
+            if found {
+                hwnds.Push(found)
+                used[found] := true
+            }
+        }
+        if (hwnds.Length < 2)
+            continue
+        cell := 0
+        nums := StrSplit(rg.cellStr, ",")
+        if (nums.Length = 4) {
+            try cell := {l: Integer(nums[1]), t: Integer(nums[2]), r: Integer(nums[3]), b: Integer(nums[4])}
+        }
+        if (!cell || cell.r <= cell.l || cell.b <= cell.t) {
+            rc0 := VisibleRect(hwnds[1])
+            cell := {l: rc0.left, t: rc0.top, r: rc0.right, b: rc0.bottom}
+        }
+        act := Max(1, Min(rg.active, hwnds.Length))
+        grp := {members: hwnds, active: act, cell: cell,
+                gui: 0, shown: true, offset: 0, needRender: false}
+        try RenderBar(grp)
+        gGroups.Push(grp)
+        restored++
+    }
+    if restored
+        Log("restored " restored " group(s) from disk")
+}
+
+
 MaintainGroups() {
     global gGroups, gBarVisibility
     if (gGroups.Length = 0)
         return
     fg := WinExist("A")
     alive := []
+    grpChanged := false
     for grp in gGroups {
         live := []
         for m in grp.members
@@ -4205,6 +4496,7 @@ MaintainGroups() {
                     if (idx2 = grp.active)
                         newActive := kept.Length
                 } else {
+                    grpChanged := true
                     Log("group member " m " moved out of the group cell; removed")
                 }
             }
@@ -4215,12 +4507,14 @@ MaintainGroups() {
                 || Abs(main.rect.right - grp.cell.r) > 4 || Abs(main.rect.bottom - grp.cell.b) > 4) {
                 grp.cell := {l: main.rect.left, t: main.rect.top, r: main.rect.right, b: main.rect.bottom}
                 grp.needRender := true
+                grpChanged := true
             }
         }
         if (grp.members.Length < 2) {
             try grp.gui.Destroy()
             grp.gui := 0
             grp.shown := false
+            grpChanged := true
             Log("group dissolved (" grp.members.Length " member(s) left)")
             continue
         }
@@ -4251,6 +4545,8 @@ MaintainGroups() {
         alive.Push(grp)
     }
     gGroups := alive
+    if grpChanged
+        SaveGroups()
 }
 ; ---- end lib\groups.ahk ----
 ; ---- begin lib\taskbar.ahk ----
@@ -4570,9 +4866,12 @@ SetTimer(Watchdog, 400)   ; drains the deferred re-check / re-assert queue + gro
 SetTimer(DragWatch, 60)   ; track live drags, suspend placement, snap on drop
 SetTimer(WatchUserShape, 60)   ; a window the user is resizing is theirs, not ours
 WarmupSeen()   ; never treat the windows you already had as "new" on launch
+RestoreGroups()   ; groups saved by a previous run (matched by pid+title)
 SetTimer(SweepNewWindows, 700)   ; hook fallback: catch windows the hook missed
 RegisterHotkeys()
 OnExit(GroupCleanupExit)   ; restore minimized group members on quit
+OnMessage(0x201, BarMouseDown)   ; tab drag-reorder tracking
+OnMessage(0x202, BarMouseUp)
 ; Tray left-click toggle lives in BuildTray (ClickCount=1 + Default item).
 ; Do NOT also register OnMessage(0x404): the menu fires on WM_LBUTTONDOWN
 ; and an OnMessage UP handler would toggle a second time per click.

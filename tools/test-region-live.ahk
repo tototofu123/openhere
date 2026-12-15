@@ -19,6 +19,7 @@ WinRestoreGuarded(hwnd) {
 }
 IsPopupDialog(hwnd) => false
 IsAgentWindow(hwnd) => false
+MonitorIndexFromHandle(hMon) => 1
 AgentQuietApplies(proc) => true
 QuietAgentWindow(hwnd, mon) {
 }
