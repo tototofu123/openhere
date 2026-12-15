@@ -63,10 +63,17 @@ RefreshActiveTaskbar(*) {
 
 
 SnapActiveWindow(hkName := "") {
-    global
     hwnd := WinExist("A")
     if !hwnd
         return
+    SnapWindow(hwnd)
+}
+
+
+; Snap one window into the next free region on its monitor (the body
+; of the snap hotkey, shared with the agent `snap` command).
+SnapWindow(hwnd) {
+    global
     if (StrLower(WinGetProcessName(hwnd)) = StrLower(WinGetProcessName(A_ScriptHwnd)))
         return
     mon := MonitorFromHwnd(hwnd)
@@ -95,6 +102,49 @@ SnapActiveWindow(hkName := "") {
         }
     }
     Log("snap-active: no free cell for " hwnd)
+}
+
+
+; Move a window one step up/down in the z-order (GW_HWNDPREV=3 is the
+; window above, GW_HWNDNEXT=2 below; SetWindowPos insert-after places
+; directly below the given handle, HWND_TOP=-1 is the very top).
+ZOrderRaise(hwnd) {
+    if !DllCall("IsWindow", "ptr", hwnd)
+        return
+    above := DllCall("GetWindow", "ptr", hwnd, "uint", 3, "ptr")
+    if !above
+        return
+    aboveAbove := DllCall("GetWindow", "ptr", above, "uint", 3, "ptr")
+    insertAfter := aboveAbove ? aboveAbove : -1
+    DllCall("SetWindowPos", "ptr", hwnd, "ptr", insertAfter,
+            "int", 0, "int", 0, "int", 0, "int", 0,
+            "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+}
+
+
+ZOrderLower(hwnd) {
+    if !DllCall("IsWindow", "ptr", hwnd)
+        return
+    below := DllCall("GetWindow", "ptr", hwnd, "uint", 2, "ptr")
+    if !below
+        return
+    DllCall("SetWindowPos", "ptr", hwnd, "ptr", below,
+            "int", 0, "int", 0, "int", 0, "int", 0,
+            "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+}
+
+
+RaiseActiveWindow(*) {
+    hwnd := WinExist("A")
+    if hwnd
+        ZOrderRaise(hwnd)
+}
+
+
+LowerActiveWindow(*) {
+    hwnd := WinExist("A")
+    if hwnd
+        ZOrderLower(hwnd)
 }
 
 

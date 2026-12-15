@@ -83,6 +83,7 @@ gUserShape := Map()     ; hwnd -> last shape seen while the mouse button was dow
 
 ; ---- agent-launched windows (issue #1)
 gAgentQuiet := true
+gAgentQuietProcs := Map()   ; per-process quiet overrides from agent commands
 gAgentProcs := []
 gAgentCmdFile := ""
 gRules := Map()         ; "notepad.exe" -> "cursor" | "never" | "monitor:N"
@@ -122,6 +123,8 @@ gGroupBanner := 0
 gGroupHotkey := "^!g"
 gGroupNextHotkey := "^!Right"
 gGroupPrevHotkey := "^!Left"
+gRaiseHotkey := "^!Up"
+gLowerHotkey := "^!Down"
 gEnabledHotkey := "^!o"
 gActivateOnMove := true
 gMediaProcs := Map()

@@ -46,6 +46,16 @@ RegisterHotkeys(attempt := 5) {
         ok := false
         Log("hotkey '" gGroupPrevHotkey "' not registered: " err.Message)
     }
+    try Hotkey(gRaiseHotkey, RaiseActiveWindow)
+    catch Error as err {
+        ok := false
+        Log("hotkey '" gRaiseHotkey "' not registered: " err.Message)
+    }
+    try Hotkey(gLowerHotkey, LowerActiveWindow)
+    catch Error as err {
+        ok := false
+        Log("hotkey '" gLowerHotkey "' not registered: " err.Message)
+    }
     if (!ok && attempt > 0) {
         ; a just-killed previous instance can still hold the hotkeys
         ; for a moment — retry through the watchdog

@@ -115,36 +115,145 @@ QuietAgentWindow(hwnd, mon) {
 }
 
 
-; Agents can write commands here, e.g. "quiet off", "bottom Chrome", "top Chrome".
+; Agents can write commands here, one per line:
+;   quiet on|off
+;   quiet proc:<name.exe> on|off
+;   top|bottom|below|above|focus|snap <match>
+;   group <match> [<match> ...]
+; <match>: proc:<name.exe> | pid:<n> | title substring (legacy form)
+ParseAgentCommand(line) {
+    line := Trim(line)
+    if (line = "")
+        return 0
+    sp := InStr(line, " ")
+    cmd := StrLower(sp ? SubStr(line, 1, sp - 1) : line)
+    arg := sp ? Trim(SubStr(line, sp + 1)) : ""
+    return {cmd: cmd, arg: arg}
+}
+
+
+AgentWindowMatches(hwnd, spec) {
+    low := StrLower(spec)
+    if (SubStr(low, 1, 5) = "proc:")
+        return (StrLower(WinGetProcessName(hwnd)) = StrLower(Trim(SubStr(spec, 6))))
+    if (SubStr(low, 1, 4) = "pid:") {
+        try return (WindowPid(hwnd) = Integer(Trim(SubStr(spec, 5))))
+        catch
+            return false
+    }
+    return InStr(StrLower(WinGetTitle(hwnd)), low) != 0
+}
+
+
+AgentMatchWindows(spec) {
+    result := []
+    if (spec = "")
+        return result
+    for h in WinGetList() {
+        if !DllCall("IsWindowVisible", "ptr", h, "int")
+            continue
+        try {
+            if AgentWindowMatches(h, spec)
+                result.Push(h)
+        }
+    }
+    return result
+}
+
+
+; Quiet applies globally unless a per-process entry overrides it.
+AgentQuietApplies(proc) {
+    global gAgentQuiet, gAgentQuietProcs
+    if (gAgentQuietProcs.Has(proc))
+        return gAgentQuietProcs[proc]
+    return gAgentQuiet
+}
+
+
+AgentSetZOrder(hwnd, insertAfter) {
+    DllCall("SetWindowPos", "ptr", hwnd, "ptr", insertAfter,
+            "int", 0, "int", 0, "int", 0, "int", 0,
+            "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+}
+
+
 PollAgentCommands() {
-    global gAgentCmdFile, gAgentQuiet
+    global gAgentCmdFile, gAgentQuiet, gAgentQuietProcs, gGroupSel, gGroupMode
     if (!gAgentCmdFile || !FileExist(gAgentCmdFile))
         return
-    content := FileRead(gAgentCmdFile)
-    try FileDelete(gAgentCmdFile)
+    ; Rename-to-consume: appends landing during the read create a
+    ; fresh cmd file instead of being lost between read and delete.
+    processing := gAgentCmdFile ".processing"
+    try FileMove(gAgentCmdFile, processing, 1)
+    catch
+        return
+    content := ""
+    try content := FileRead(processing)
+    try FileDelete(processing)
     Loop Parse, content, "`n", "`r" {
-        line := Trim(A_LoopField)
-        if (line = "")
+        parsed := ParseAgentCommand(A_LoopField)
+        if !parsed
             continue
-        sp := InStr(line, " ")
-        cmd := StrLower(sp ? SubStr(line, 1, sp - 1) : line)
-        arg := sp ? Trim(SubStr(line, sp + 1)) : ""
+        cmd := parsed.cmd, arg := parsed.arg
         if (cmd = "quiet") {
-            gAgentQuiet := !(StrLower(arg) = "off")
-            Log("agent quiet mode = " gAgentQuiet)
-        } else if (cmd = "bottom" || cmd = "top") {
-            if (arg = "")
-                continue
-            for h in WinGetList() {
-                if !DllCall("IsWindowVisible", "ptr", h, "int")
+            low := StrLower(arg)
+            if (SubStr(low, 1, 5) = "proc:") {
+                parts := StrSplit(Trim(SubStr(arg, 6)), " ", " `t")
+                pname := StrLower(parts[1])
+                pon := !(parts.Length > 1 && StrLower(parts[2]) = "off")
+                if (pname != "") {
+                    gAgentQuietProcs[pname] := pon
+                    Log("agent quiet proc " pname " = " pon)
+                }
+            } else {
+                gAgentQuiet := !(low = "off")
+                Log("agent quiet mode = " gAgentQuiet)
+            }
+        } else if (cmd = "bottom" || cmd = "top" || cmd = "below" || cmd = "above") {
+            ; HWND_BOTTOM=1, HWND_TOP=-1. Passing 0 here made the
+            ; window permanently TOPMOST instead of merely on top.
+            insertAfter := (cmd = "bottom") ? 1 : -1
+            if (cmd = "below" || cmd = "above") {
+                fg := WinExist("A")
+                if (cmd = "below")
+                    insertAfter := fg ? fg : 1
+                else
+                    insertAfter := fg ? (DllCall("GetWindow", "ptr", fg, "uint", 2, "ptr") || -1) : -1
+            }
+            for h in AgentMatchWindows(arg)
+                AgentSetZOrder(h, insertAfter)
+        } else if (cmd = "focus") {
+            for h in AgentMatchWindows(arg) {
+                try WinActivate(h)
+                break
+            }
+        } else if (cmd = "snap") {
+            for h in AgentMatchWindows(arg)
+                SnapWindow(h)
+        } else if (cmd = "group") {
+            members := []
+            Loop Parse, arg, " ", "`t" {
+                token := Trim(A_LoopField)
+                if (token = "")
                     continue
-                if !InStr(StrLower(WinGetTitle(h)), StrLower(arg))
-                    continue
-                ; HWND_BOTTOM=1, HWND_TOP=-1. Passing 0 here made the
-                ; window permanently TOPMOST instead of merely on top.
-                DllCall("SetWindowPos", "ptr", h, "ptr", (cmd = "bottom") ? 1 : -1,
-                        "int", 0, "int", 0, "int", 0, "int", 0,
-                        "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+                for h in AgentMatchWindows(token) {
+                    dup := false
+                    for m in members
+                        if (m = h)
+                            dup := true
+                    if !dup
+                        members.Push(h)
+                }
+                if (members.Length >= 12)
+                    break
+            }
+            if (members.Length >= 2) {
+                gGroupSel := members
+                gGroupMode := true
+                ConfirmGroup()
+                Log("agent group created: " members.Length " members")
+            } else {
+                Log("agent group needs 2+ matched windows (" members.Length ")")
             }
         }
     }

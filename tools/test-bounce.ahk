@@ -18,6 +18,7 @@ WinRestoreGuarded(hwnd) {
 }
 IsPopupDialog(hwnd) => false
 IsAgentWindow(hwnd) => false
+AgentQuietApplies(proc) => true
 QuietAgentWindow(hwnd, mon) {
 }
 LeastCrowdedMonitor() => 0

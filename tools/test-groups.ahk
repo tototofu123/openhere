@@ -25,6 +25,10 @@ MenuToggleEnabled(*) {
 }
 RefreshActiveTaskbar(*) {
 }
+RaiseActiveWindow(*) {
+}
+LowerActiveWindow(*) {
+}
 
 out := ""
 Say(v) {

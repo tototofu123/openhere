@@ -48,7 +48,7 @@ Requirements: Windows 10/11. No admin rights. Nothing is installed; the only cha
   - Split and small-window placements are not re-asserted, so the window stays where it was put instead of bouncing while an app restores its own geometry.
 - **Preserves state** — maximized windows re-maximize on the target monitor; fullscreen borderless windows are moved whole; owned dialogs (Save As…) keep following their parent app. When you maximize a tiled window and restore it, OpenHere puts it back into a free slot instead of leaving the app's restored size floating over the grid.
 - **Fights back gracefully** — apps that restore their own saved geometry on startup (browsers, Office) get re-asserted a few times, then OpenHere concedes and you can pin them with a rule.
-- **Agent test windows stay out of the way** — windows opened by a coding agent (Playwright browsers, test terminals) are detected through their parent-process chain, placed small on the least crowded monitor, and put behind the active window. Permission prompts and "extract file" dialogs are left alone. Configure it under `[agent]` (`quiet=0` disables it, `procs=` sets the agent process names). Agents can write commands to `openhere.agent.cmd`: `quiet on|off`, `bottom <title>`, `top <title>`.
+- **Agent test windows stay out of the way** — windows opened by a coding agent (Playwright browsers, test terminals) are detected through their parent-process chain, placed small on the least crowded monitor, and put behind the active window. Permission prompts and "extract file" dialogs are left alone. Configure it under `[agent]` (`quiet=0` disables it, `procs=` sets the agent process names). Agents can write commands to `openhere.agent.cmd`, one per line: `quiet on|off`, `quiet proc:<name> on|off`, `top|bottom|below|above|focus|snap <match>`, `group <match>…`. A match is `proc:<name.exe>`, `pid:<n>`, or a title substring. `below`/`above` place windows just under/over your current foreground window.
 - **Respects the shell** — taskbar, Start, search, Action Center, IME and XAML content-island ghosts are never touched.
 
 The tray icon is OpenHere itself: **left-click it to pause/resume**. The state color is shared everywhere — **green = on, red = off** — on the tray icon and on the `OpenHere.lnk` desktop shortcut (created on first run, launching the app; its icon swaps files on every toggle so the color is always current). Right-click the tray icon for the full menu.
@@ -66,6 +66,7 @@ Two more hotkeys:
 | **Ctrl+Alt+O** | Enable/disable the whole app (same as the tray toggle) |
 | **Ctrl+Alt+S** | Snap the active window into the next free cell of its monitor |
 | **Ctrl+Alt+T** | Flush drifted grid windows on the current monitor into place |
+| **Ctrl+Alt+Up/Down** | Raise/lower the active window one step in the z-order |
 
 ### Protected monitors (v0.4)
 
@@ -215,6 +216,7 @@ AutoHotkey64.exe /ErrorStdOut tools\test-drag-live.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-region-live.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-restore.ahk
 AutoHotkey64.exe /ErrorStdOut tools\test-groups.ahk
+AutoHotkey64.exe /ErrorStdOut tools\test-agents.ahk
 ```
 
 `tools/test-restore.ahk` checks that dead windows are pruned from the restore watcher without an error.

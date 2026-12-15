@@ -45,6 +45,9 @@ WriteDefaultConfig(path) {
     "; cycle the speaker within the foreground window's group",
     "group_next_hotkey=^!Right",
     "group_prev_hotkey=^!Left",
+    "; raise/lower the active window one step in the z-order",
+    "raise_hotkey=^!Up",
+    "lower_hotkey=^!Down",
     "; group tab bar: always = visible while the group exists (recommended)",
     ";                foreground = only while a member is the active window",
     "bar_visibility=always",
@@ -55,6 +58,10 @@ WriteDefaultConfig(path) {
     "quiet=1",
     "; ancestor process names that identify an agent's child processes",
     "procs=opencode.exe,perihel.exe,codex.exe,claude.exe,node.exe,python.exe,python3.exe,aider.exe",
+    "; agent commands file (openhere.agent.cmd), one per line:",
+    ";   quiet on|off | quiet proc:<name> on|off",
+    ";   top|bottom|below|above|focus|snap <match> | group <match>...",
+    ";   <match>: proc:<name.exe> | pid:<n> | title substring",
     "",
     "[selfmanaging]",
     "; apps that arrange their own window (Task Manager, Performance",
@@ -146,6 +153,9 @@ LoadConfig() {
     gActivateOnMove := IniReadOr(path, "general", "activate_on_move", "1") = "1"
     gRunAtStartup := IniReadOr(path, "general", "run_at_startup", "1") = "1"
     gAgentQuiet := IniReadOr(path, "agent", "quiet", "1") = "1"
+    gAgentQuietProcs := Map()   ; per-process quiet overrides (agent commands)
+    gRaiseHotkey := IniReadOr(path, "grouping", "raise_hotkey", "^!Up")
+    gLowerHotkey := IniReadOr(path, "grouping", "lower_hotkey", "^!Down")
     try gDragDwellMs := Max(50, Min(1500, Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))))
     catch
         gDragDwellMs := 400

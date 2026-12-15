@@ -821,7 +821,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         return
 
     wasOnTarget := (MonitorFromHwnd(hwnd) = targetMon)
-    if (gAgentQuiet && !IsPopupDialog(hwnd) && IsAgentWindow(hwnd)) {
+    if (AgentQuietApplies(proc) && !IsPopupDialog(hwnd) && IsAgentWindow(hwnd)) {
         QuietAgentWindow(hwnd, LeastCrowdedMonitor())
         return
     }

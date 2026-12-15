@@ -66,6 +66,7 @@ gMediaProcs := Map()       ; media-player process names
 
 ; ---- agent-launched windows (issue #1)
 gAgentQuiet := true
+gAgentQuietProcs := Map()
 gAgentProcs := []
 gAgentCmdFile := ""
 gRules := Map()         ; "notepad.exe" -> "cursor" | "never" | "monitor:N"
@@ -99,6 +100,8 @@ gGroups := []           ; live groups: {members, active, cell, gui, shown, offse
 gGroupMode := false     ; grouping mode on = click windows to select
 gGroupEditGrp := 0      ; group being edited (0 = creating new)
 gGroupNextHotkey := "^!Right"
+gRaiseHotkey := "^!Up"
+gLowerHotkey := "^!Down"
 gGroupPrevHotkey := "^!Left"
 gGroupSel := []         ; selection order
 gGroupOverlays := Map() ; hwnd -> highlight gui

@@ -83,6 +83,7 @@ gUserShape := Map()     ; hwnd -> last shape seen while the mouse button was dow
 
 ; ---- agent-launched windows (issue #1)
 gAgentQuiet := true
+gAgentQuietProcs := Map()   ; per-process quiet overrides from agent commands
 gAgentProcs := []
 gAgentCmdFile := ""
 gRules := Map()         ; "notepad.exe" -> "cursor" | "never" | "monitor:N"
@@ -122,6 +123,8 @@ gGroupBanner := 0
 gGroupHotkey := "^!g"
 gGroupNextHotkey := "^!Right"
 gGroupPrevHotkey := "^!Left"
+gRaiseHotkey := "^!Up"
+gLowerHotkey := "^!Down"
 gEnabledHotkey := "^!o"
 gActivateOnMove := true
 gMediaProcs := Map()
@@ -180,6 +183,9 @@ WriteDefaultConfig(path) {
     "; cycle the speaker within the foreground window's group",
     "group_next_hotkey=^!Right",
     "group_prev_hotkey=^!Left",
+    "; raise/lower the active window one step in the z-order",
+    "raise_hotkey=^!Up",
+    "lower_hotkey=^!Down",
     "; group tab bar: always = visible while the group exists (recommended)",
     ";                foreground = only while a member is the active window",
     "bar_visibility=always",
@@ -190,6 +196,10 @@ WriteDefaultConfig(path) {
     "quiet=1",
     "; ancestor process names that identify an agent's child processes",
     "procs=opencode.exe,perihel.exe,codex.exe,claude.exe,node.exe,python.exe,python3.exe,aider.exe",
+    "; agent commands file (openhere.agent.cmd), one per line:",
+    ";   quiet on|off | quiet proc:<name> on|off",
+    ";   top|bottom|below|above|focus|snap <match> | group <match>...",
+    ";   <match>: proc:<name.exe> | pid:<n> | title substring",
     "",
     "[selfmanaging]",
     "; apps that arrange their own window (Task Manager, Performance",
@@ -281,6 +291,9 @@ LoadConfig() {
     gActivateOnMove := IniReadOr(path, "general", "activate_on_move", "1") = "1"
     gRunAtStartup := IniReadOr(path, "general", "run_at_startup", "1") = "1"
     gAgentQuiet := IniReadOr(path, "agent", "quiet", "1") = "1"
+    gAgentQuietProcs := Map()   ; per-process quiet overrides (agent commands)
+    gRaiseHotkey := IniReadOr(path, "grouping", "raise_hotkey", "^!Up")
+    gLowerHotkey := IniReadOr(path, "grouping", "lower_hotkey", "^!Down")
     try gDragDwellMs := Max(50, Min(1500, Integer(IniReadOr(path, "dragging", "dwell_ms", "400"))))
     catch
         gDragDwellMs := 400
@@ -1407,36 +1420,145 @@ QuietAgentWindow(hwnd, mon) {
 }
 
 
-; Agents can write commands here, e.g. "quiet off", "bottom Chrome", "top Chrome".
+; Agents can write commands here, one per line:
+;   quiet on|off
+;   quiet proc:<name.exe> on|off
+;   top|bottom|below|above|focus|snap <match>
+;   group <match> [<match> ...]
+; <match>: proc:<name.exe> | pid:<n> | title substring (legacy form)
+ParseAgentCommand(line) {
+    line := Trim(line)
+    if (line = "")
+        return 0
+    sp := InStr(line, " ")
+    cmd := StrLower(sp ? SubStr(line, 1, sp - 1) : line)
+    arg := sp ? Trim(SubStr(line, sp + 1)) : ""
+    return {cmd: cmd, arg: arg}
+}
+
+
+AgentWindowMatches(hwnd, spec) {
+    low := StrLower(spec)
+    if (SubStr(low, 1, 5) = "proc:")
+        return (StrLower(WinGetProcessName(hwnd)) = StrLower(Trim(SubStr(spec, 6))))
+    if (SubStr(low, 1, 4) = "pid:") {
+        try return (WindowPid(hwnd) = Integer(Trim(SubStr(spec, 5))))
+        catch
+            return false
+    }
+    return InStr(StrLower(WinGetTitle(hwnd)), low) != 0
+}
+
+
+AgentMatchWindows(spec) {
+    result := []
+    if (spec = "")
+        return result
+    for h in WinGetList() {
+        if !DllCall("IsWindowVisible", "ptr", h, "int")
+            continue
+        try {
+            if AgentWindowMatches(h, spec)
+                result.Push(h)
+        }
+    }
+    return result
+}
+
+
+; Quiet applies globally unless a per-process entry overrides it.
+AgentQuietApplies(proc) {
+    global gAgentQuiet, gAgentQuietProcs
+    if (gAgentQuietProcs.Has(proc))
+        return gAgentQuietProcs[proc]
+    return gAgentQuiet
+}
+
+
+AgentSetZOrder(hwnd, insertAfter) {
+    DllCall("SetWindowPos", "ptr", hwnd, "ptr", insertAfter,
+            "int", 0, "int", 0, "int", 0, "int", 0,
+            "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+}
+
+
 PollAgentCommands() {
-    global gAgentCmdFile, gAgentQuiet
+    global gAgentCmdFile, gAgentQuiet, gAgentQuietProcs, gGroupSel, gGroupMode
     if (!gAgentCmdFile || !FileExist(gAgentCmdFile))
         return
-    content := FileRead(gAgentCmdFile)
-    try FileDelete(gAgentCmdFile)
+    ; Rename-to-consume: appends landing during the read create a
+    ; fresh cmd file instead of being lost between read and delete.
+    processing := gAgentCmdFile ".processing"
+    try FileMove(gAgentCmdFile, processing, 1)
+    catch
+        return
+    content := ""
+    try content := FileRead(processing)
+    try FileDelete(processing)
     Loop Parse, content, "`n", "`r" {
-        line := Trim(A_LoopField)
-        if (line = "")
+        parsed := ParseAgentCommand(A_LoopField)
+        if !parsed
             continue
-        sp := InStr(line, " ")
-        cmd := StrLower(sp ? SubStr(line, 1, sp - 1) : line)
-        arg := sp ? Trim(SubStr(line, sp + 1)) : ""
+        cmd := parsed.cmd, arg := parsed.arg
         if (cmd = "quiet") {
-            gAgentQuiet := !(StrLower(arg) = "off")
-            Log("agent quiet mode = " gAgentQuiet)
-        } else if (cmd = "bottom" || cmd = "top") {
-            if (arg = "")
-                continue
-            for h in WinGetList() {
-                if !DllCall("IsWindowVisible", "ptr", h, "int")
+            low := StrLower(arg)
+            if (SubStr(low, 1, 5) = "proc:") {
+                parts := StrSplit(Trim(SubStr(arg, 6)), " ", " `t")
+                pname := StrLower(parts[1])
+                pon := !(parts.Length > 1 && StrLower(parts[2]) = "off")
+                if (pname != "") {
+                    gAgentQuietProcs[pname] := pon
+                    Log("agent quiet proc " pname " = " pon)
+                }
+            } else {
+                gAgentQuiet := !(low = "off")
+                Log("agent quiet mode = " gAgentQuiet)
+            }
+        } else if (cmd = "bottom" || cmd = "top" || cmd = "below" || cmd = "above") {
+            ; HWND_BOTTOM=1, HWND_TOP=-1. Passing 0 here made the
+            ; window permanently TOPMOST instead of merely on top.
+            insertAfter := (cmd = "bottom") ? 1 : -1
+            if (cmd = "below" || cmd = "above") {
+                fg := WinExist("A")
+                if (cmd = "below")
+                    insertAfter := fg ? fg : 1
+                else
+                    insertAfter := fg ? (DllCall("GetWindow", "ptr", fg, "uint", 2, "ptr") || -1) : -1
+            }
+            for h in AgentMatchWindows(arg)
+                AgentSetZOrder(h, insertAfter)
+        } else if (cmd = "focus") {
+            for h in AgentMatchWindows(arg) {
+                try WinActivate(h)
+                break
+            }
+        } else if (cmd = "snap") {
+            for h in AgentMatchWindows(arg)
+                SnapWindow(h)
+        } else if (cmd = "group") {
+            members := []
+            Loop Parse, arg, " ", "`t" {
+                token := Trim(A_LoopField)
+                if (token = "")
                     continue
-                if !InStr(StrLower(WinGetTitle(h)), StrLower(arg))
-                    continue
-                ; HWND_BOTTOM=1, HWND_TOP=-1. Passing 0 here made the
-                ; window permanently TOPMOST instead of merely on top.
-                DllCall("SetWindowPos", "ptr", h, "ptr", (cmd = "bottom") ? 1 : -1,
-                        "int", 0, "int", 0, "int", 0, "int", 0,
-                        "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+                for h in AgentMatchWindows(token) {
+                    dup := false
+                    for m in members
+                        if (m = h)
+                            dup := true
+                    if !dup
+                        members.Push(h)
+                }
+                if (members.Length >= 12)
+                    break
+            }
+            if (members.Length >= 2) {
+                gGroupSel := members
+                gGroupMode := true
+                ConfirmGroup()
+                Log("agent group created: " members.Length " members")
+            } else {
+                Log("agent group needs 2+ matched windows (" members.Length ")")
             }
         }
     }
@@ -2266,7 +2388,7 @@ HandleWindow(hwnd, isRetry := false, fromHook := false, retryAttempt := 0) {
         return
 
     wasOnTarget := (MonitorFromHwnd(hwnd) = targetMon)
-    if (gAgentQuiet && !IsPopupDialog(hwnd) && IsAgentWindow(hwnd)) {
+    if (AgentQuietApplies(proc) && !IsPopupDialog(hwnd) && IsAgentWindow(hwnd)) {
         QuietAgentWindow(hwnd, LeastCrowdedMonitor())
         return
     }
@@ -3397,10 +3519,10 @@ MenuEditRules(*) {
 
 
 MenuReloadRules(*) {
-    global gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey, gGroupNextHotkey, gGroupPrevHotkey
+    global gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey, gGroupNextHotkey, gGroupPrevHotkey, gRaiseHotkey, gLowerHotkey
     ; Unregister the current chords first: editing a hotkey in the ini and
     ; reloading used to silently keep the old binding until restart.
-    for hk in [gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey, gGroupNextHotkey, gGroupPrevHotkey] {
+    for hk in [gGroupHotkey, gSnapHotkey, gTidyHotkey, gEnabledHotkey, gTaskbarHotkey, gGroupNextHotkey, gGroupPrevHotkey, gRaiseHotkey, gLowerHotkey] {
         if (hk != "")
             try Hotkey(hk, "Off")
     }
@@ -3559,6 +3681,16 @@ RegisterHotkeys(attempt := 5) {
     catch Error as err {
         ok := false
         Log("hotkey '" gGroupPrevHotkey "' not registered: " err.Message)
+    }
+    try Hotkey(gRaiseHotkey, RaiseActiveWindow)
+    catch Error as err {
+        ok := false
+        Log("hotkey '" gRaiseHotkey "' not registered: " err.Message)
+    }
+    try Hotkey(gLowerHotkey, LowerActiveWindow)
+    catch Error as err {
+        ok := false
+        Log("hotkey '" gLowerHotkey "' not registered: " err.Message)
     }
     if (!ok && attempt > 0) {
         ; a just-killed previous instance can still hold the hotkeys
@@ -4100,10 +4232,17 @@ RefreshActiveTaskbar(*) {
 
 
 SnapActiveWindow(hkName := "") {
-    global
     hwnd := WinExist("A")
     if !hwnd
         return
+    SnapWindow(hwnd)
+}
+
+
+; Snap one window into the next free region on its monitor (the body
+; of the snap hotkey, shared with the agent `snap` command).
+SnapWindow(hwnd) {
+    global
     if (StrLower(WinGetProcessName(hwnd)) = StrLower(WinGetProcessName(A_ScriptHwnd)))
         return
     mon := MonitorFromHwnd(hwnd)
@@ -4132,6 +4271,49 @@ SnapActiveWindow(hkName := "") {
         }
     }
     Log("snap-active: no free cell for " hwnd)
+}
+
+
+; Move a window one step up/down in the z-order (GW_HWNDPREV=3 is the
+; window above, GW_HWNDNEXT=2 below; SetWindowPos insert-after places
+; directly below the given handle, HWND_TOP=-1 is the very top).
+ZOrderRaise(hwnd) {
+    if !DllCall("IsWindow", "ptr", hwnd)
+        return
+    above := DllCall("GetWindow", "ptr", hwnd, "uint", 3, "ptr")
+    if !above
+        return
+    aboveAbove := DllCall("GetWindow", "ptr", above, "uint", 3, "ptr")
+    insertAfter := aboveAbove ? aboveAbove : -1
+    DllCall("SetWindowPos", "ptr", hwnd, "ptr", insertAfter,
+            "int", 0, "int", 0, "int", 0, "int", 0,
+            "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+}
+
+
+ZOrderLower(hwnd) {
+    if !DllCall("IsWindow", "ptr", hwnd)
+        return
+    below := DllCall("GetWindow", "ptr", hwnd, "uint", 2, "ptr")
+    if !below
+        return
+    DllCall("SetWindowPos", "ptr", hwnd, "ptr", below,
+            "int", 0, "int", 0, "int", 0, "int", 0,
+            "uint", SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER, "int")
+}
+
+
+RaiseActiveWindow(*) {
+    hwnd := WinExist("A")
+    if hwnd
+        ZOrderRaise(hwnd)
+}
+
+
+LowerActiveWindow(*) {
+    hwnd := WinExist("A")
+    if hwnd
+        ZOrderLower(hwnd)
 }
 
 
