@@ -108,7 +108,8 @@ foreach ($servePid in $servePids) {
     }
 }
 
-$verb = $DryRun ? 'would-kill' : 'killed'
+$verb = 'killed'
+if ($DryRun) { $verb = 'would-kill' }
 "$verb=$killed kept(fresh/active)=$kept skipped(protected)=$skipped"
 
 if ($TargetFreeGB -gt 0) {
