@@ -326,7 +326,20 @@ RenderBar(grp) {
     vis := Min(n, Max(1, (barW - 44) // tabW))
     if (grp.offset > n - vis)
         grp.offset := Max(0, n - vis)
-    g := Gui("-Caption +AlwaysOnTop +ToolWindow +E0x08000000")
+    ; Remote group (members parked on another virtual desktop): the
+    ; bar must be created as a normal overlapped window. The shell only
+    ; tracks overlapped windows as movable ApplicationViews; a
+    ; captionless popup/ToolWindow Gui cannot be moved between
+    ; desktops at all (verified live). Caption is stripped after the
+    ; move below. Same-desktop groups keep the popup form.
+    dg := ""
+    if (grp.active >= 1 && grp.active <= n)
+        dg := WindowDesktopId(grp.members[grp.active])
+    remoteDg := (dg != "" && dg != VDCurrentDesktopId()) ? dg : ""
+    if (remoteDg != "")
+        g := Gui("+AlwaysOnTop +E0x08000000", "OpenHere group")
+    else
+        g := Gui("-Caption +AlwaysOnTop +ToolWindow +E0x08000000")
     g.BackColor := "1B1B1B"
     g.MarginX := 0
     g.MarginY := 0
@@ -359,16 +372,29 @@ RenderBar(grp) {
     grp.gui := g
     g.Show("x" grp.cell.l " y" grp.cell.t " w" barW " h26 NA")
     grp.shown := true
-    ; The bar must live on the same virtual desktop as its members.
-    ; A Gui is born on the CURRENT desktop, so an agent-created group
-    ; whose windows were parked elsewhere (vdmove) would otherwise
-    ; strand the bar on the user's visible desktop, floating over
-    ; unrelated windows. Move it to the speaker's desktop when they
-    ; differ; a no-op for interactive grouping on the current desktop.
-    if (grp.active >= 1 && grp.active <= grp.members.Length) {
-        dg := WindowDesktopId(grp.members[grp.active])
-        if (dg != "" && dg != VDCurrentDesktopId())
-            VDMovetoDesktop(grp.gui.Hwnd, dg)
+    if (remoteDg != "") {
+        moved := false
+        Loop 4 {
+            if VDMovetoDesktop(g.Hwnd, remoteDg) {
+                moved := true
+                break
+            }
+            Sleep(60 * A_Index)
+        }
+        if moved {
+            ; Caption/thickframe off now that the window lives on the
+            ; members' desktop; membership survives the style change.
+            style := DllCall("GetWindowLongPtrW", "ptr", g.Hwnd, "int", -16, "ptr")
+            DllCall("SetWindowLongPtrW", "ptr", g.Hwnd, "int", -16, "ptr",
+                    style & ~(0x00C00000 | 0x00040000 | 0x00010000 | 0x00020000 | 0x00080000))
+            DllCall("SetWindowPos", "ptr", g.Hwnd, "ptr", 0, "int", 0, "int", 0,
+                    "int", 0, "int", 0, "uint", 0x37, "int")
+        } else {
+            ; Never strand the bar on the user's visible desktop.
+            try g.Hide()
+            grp.shown := false
+            Log("group bar: could not move to members' desktop; bar hidden")
+        }
     }
 }
 
