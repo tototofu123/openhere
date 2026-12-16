@@ -4425,6 +4425,17 @@ RenderBar(grp) {
     grp.gui := g
     g.Show("x" grp.cell.l " y" grp.cell.t " w" barW " h26 NA")
     grp.shown := true
+    ; The bar must live on the same virtual desktop as its members.
+    ; A Gui is born on the CURRENT desktop, so an agent-created group
+    ; whose windows were parked elsewhere (vdmove) would otherwise
+    ; strand the bar on the user's visible desktop, floating over
+    ; unrelated windows. Move it to the speaker's desktop when they
+    ; differ; a no-op for interactive grouping on the current desktop.
+    if (grp.active >= 1 && grp.active <= grp.members.Length) {
+        dg := WindowDesktopId(grp.members[grp.active])
+        if (dg != "" && dg != VDCurrentDesktopId())
+            VDMovetoDesktop(grp.gui.Hwnd, dg)
+    }
 }
 
 
