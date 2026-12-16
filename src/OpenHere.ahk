@@ -96,6 +96,9 @@ gLogPath := ""
 gHookCallback := 0      ; keep referenced or the hook dies
 gVDManager := 0         ; IVirtualDesktopManager COM ptr (0 = unavailable)
 gVDChecked := false     ; virtual-desktop COM creation attempted
+gVDInternal := 0        ; IVirtualDesktopManagerInternal COM ptr (0 = unavailable)
+gVDAppViews := 0        ; IApplicationViewCollection COM ptr
+gVDInternalChecked := false
 gDestroyCallback := 0   ; same for the destroy hook
 gPending := []          ; deferred re-checks / re-asserts (watchdog queue)
 

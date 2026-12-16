@@ -192,3 +192,205 @@ WindowDesktopId(hwnd) {
         DllCall("ole32\CoTaskMemFree", "ptr", p)
     return s
 }
+
+
+; ------------------------------------------------------------
+; Internal virtual-desktop API (undocumented ImmersiveShell COM).
+; The public manager above can neither enumerate desktops nor move
+; another process's window; the internal interface can do both
+; WITHOUT switching the visible desktop. IIDs and vtable slots are
+; build-specific: the set below is the Windows 11 24H2/25H2/26H2
+; family (builds 26100-26999), verified live on 26200 and 26300.
+; Outside that range everything here fail-softs to 0/false, exactly
+; like the public-API helpers.
+; ------------------------------------------------------------
+VDInternalBuildOk() {
+    build := 0
+    try build := Integer(RegRead("HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber"))
+    return (build >= 26100 && build < 27000)
+}
+
+
+VDGuidBuffer(guidStr) {
+    buf := Buffer(16, 0)
+    DllCall("ole32\CLSIDFromString", "wstr", guidStr, "ptr", buf)
+    return buf
+}
+
+
+VDGuidToString(guidBuf) {
+    strBuf := Buffer(8, 0)
+    if (DllCall("ole32\StringFromCLSID", "ptr", guidBuf, "ptr", strBuf, "int") != 0)
+        return ""
+    p := NumGet(strBuf, 0, "ptr")
+    s := p ? StrGet(p, "UTF-16") : ""
+    if p
+        DllCall("ole32\CoTaskMemFree", "ptr", p)
+    return s
+}
+
+
+VDQueryService(shell, sidStr, iidStr) {
+    sid := VDGuidBuffer(sidStr), iid := VDGuidBuffer(iidStr), ppv := Buffer(8, 0)
+    vtbl := NumGet(shell, 0, "ptr")
+    fn := NumGet(vtbl, 3 * 8, "ptr")   ; IServiceProvider::QueryService
+    hr := DllCall(fn, "ptr", shell, "ptr", sid, "ptr", iid, "ptr", ppv, "int")
+    return (hr = 0) ? NumGet(ppv, 0, "ptr") : 0
+}
+
+
+VDInternalObjects() {
+    global gVDInternal, gVDAppViews, gVDInternalChecked
+    if (gVDInternalChecked)
+        return gVDInternal ? {internal: gVDInternal, coll: gVDAppViews} : 0
+    gVDInternalChecked := true
+    gVDInternal := 0, gVDAppViews := 0
+    if !VDInternalBuildOk()
+        return 0
+    clsid := Buffer(16, 0), iid := Buffer(16, 0), ppv := Buffer(8, 0)
+    DllCall("ole32\CLSIDFromString", "wstr", "{C2F03A33-21F5-47FA-B4BB-156362A2F239}", "ptr", clsid)
+    DllCall("ole32\CLSIDFromString", "wstr", "{6D5140C1-7436-11CE-8034-00AA006009FA}", "ptr", iid)
+    ; CLSCTX_ALL (23): plain INPROC (1) returns REGDB_E_CLASSNOTREG here
+    hr := DllCall("ole32\CoCreateInstance", "ptr", clsid, "ptr", 0, "uint", 23, "ptr", iid, "ptr", ppv, "int")
+    if (hr != 0)
+        return 0
+    shell := NumGet(ppv, 0, "ptr")
+    internal := VDQueryService(shell, "{C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B}", "{53F5CA0B-158F-4124-900C-057158060B27}")
+    coll := VDQueryService(shell, "{1841C6D7-4F9D-42C0-AF41-8747538F10E5}", "{1841C6D7-4F9D-42C0-AF41-8747538F10E5}")
+    if (!internal || !coll)
+        return 0
+    gVDInternal := internal, gVDAppViews := coll
+    return {internal: internal, coll: coll}
+}
+
+
+VDObjectId(vdPtr) {
+    if !vdPtr
+        return ""
+    vtbl := NumGet(vdPtr, 0, "ptr")
+    fn := NumGet(vtbl, 4 * 8, "ptr")   ; IVirtualDesktop::GetId
+    guid := Buffer(16, 0)
+    if (DllCall(fn, "ptr", vdPtr, "ptr", guid, "int") != 0)
+        return ""
+    return VDGuidToString(guid)
+}
+
+
+; All virtual desktops as GUID strings, in shell order ([] = unknown).
+VDInternalList() {
+    objs := VDInternalObjects()
+    if !objs
+        return []
+    internal := objs.internal
+    arrOut := Buffer(8, 0)
+    vtbl := NumGet(internal, 0, "ptr")
+    fn := NumGet(vtbl, 7 * 8, "ptr")   ; GetDesktops
+    if (DllCall(fn, "ptr", internal, "ptr", arrOut, "int") != 0)
+        return []
+    arr := NumGet(arrOut, 0, "ptr")
+    if !arr
+        return []
+    arrV := NumGet(arr, 0, "ptr")
+    cnt := 0
+    fnC := NumGet(arrV, 3 * 8, "ptr")  ; IObjectArray::GetCount
+    if (DllCall(fnC, "ptr", arr, "int*", &cnt, "int") != 0)
+        return []
+    fnG := NumGet(arrV, 4 * 8, "ptr")  ; IObjectArray::GetAt
+    iidVD := VDGuidBuffer("{3F07F4BE-B107-441A-AF0F-39D82529072C}")
+    result := []
+    Loop cnt {
+        out := Buffer(8, 0)
+        if (DllCall(fnG, "ptr", arr, "uint", A_Index - 1, "ptr", iidVD, "ptr", out, "int") = 0) {
+            id := VDObjectId(NumGet(out, 0, "ptr"))
+            if (id != "")
+                result.Push(id)
+        }
+    }
+    return result
+}
+
+
+VDFindDesktop(guidStr) {
+    objs := VDInternalObjects()
+    if !objs
+        return 0
+    internal := objs.internal
+    guid := VDGuidBuffer(guidStr), out := Buffer(8, 0)
+    vtbl := NumGet(internal, 0, "ptr")
+    fn := NumGet(vtbl, 14 * 8, "ptr")  ; FindDesktop
+    if (DllCall(fn, "ptr", internal, "ptr", guid, "ptr", out, "int") != 0)
+        return 0
+    return NumGet(out, 0, "ptr")
+}
+
+
+; GUID of the desktop the user is currently looking at ("" = unknown).
+VDCurrentDesktopId() {
+    objs := VDInternalObjects()
+    if !objs
+        return ""
+    internal := objs.internal
+    out := Buffer(8, 0)
+    vtbl := NumGet(internal, 0, "ptr")
+    fn := NumGet(vtbl, 6 * 8, "ptr")   ; GetCurrentDesktop
+    if (DllCall(fn, "ptr", internal, "ptr", out, "int") != 0)
+        return ""
+    return VDObjectId(NumGet(out, 0, "ptr"))
+}
+
+
+; Create a desktop WITHOUT switching to it. Returns its GUID ("" on failure).
+VDCreateDesktop() {
+    objs := VDInternalObjects()
+    if !objs
+        return ""
+    internal := objs.internal
+    out := Buffer(8, 0)
+    vtbl := NumGet(internal, 0, "ptr")
+    fn := NumGet(vtbl, 11 * 8, "ptr")  ; CreateDesktop
+    if (DllCall(fn, "ptr", internal, "ptr", out, "int") != 0)
+        return ""
+    return VDObjectId(NumGet(out, 0, "ptr"))
+}
+
+
+; Remove a desktop; its windows fall back to fallbackGuidStr. No switch
+; happens unless the removed desktop was the current one (callers
+; should refuse that case — see the agent vdremove verb).
+VDRemoveDesktop(guidStr, fallbackGuidStr) {
+    objs := VDInternalObjects()
+    if !objs
+        return false
+    internal := objs.internal
+    target := VDFindDesktop(guidStr), fb := VDFindDesktop(fallbackGuidStr)
+    if (!target || !fb)
+        return false
+    vtbl := NumGet(internal, 0, "ptr")
+    fn := NumGet(vtbl, 13 * 8, "ptr")  ; RemoveDesktop
+    return (DllCall(fn, "ptr", internal, "ptr", target, "ptr", fb, "int") = 0)
+}
+
+
+; Move another process's window to a desktop WITHOUT switching to it.
+; The window stays fully alive (rendering, timers) on the target
+; desktop; only pixel-level input would require switching there.
+VDMovetoDesktop(hwnd, guidStr) {
+    objs := VDInternalObjects()
+    if !objs
+        return false
+    internal := objs.internal, coll := objs.coll
+    vd := VDFindDesktop(guidStr)
+    if !vd
+        return false
+    viewOut := Buffer(8, 0)
+    collV := NumGet(coll, 0, "ptr")
+    fnV := NumGet(collV, 6 * 8, "ptr") ; IApplicationViewCollection::GetViewForHwnd
+    if (DllCall(fnV, "ptr", coll, "ptr", hwnd, "ptr", viewOut, "int") != 0)
+        return false
+    view := NumGet(viewOut, 0, "ptr")
+    if !view
+        return false
+    vtbl := NumGet(internal, 0, "ptr")
+    fn := NumGet(vtbl, 4 * 8, "ptr")   ; MoveViewToDesktop
+    return (DllCall(fn, "ptr", internal, "ptr", view, "ptr", vd, "int") = 0)
+}

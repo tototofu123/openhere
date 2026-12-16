@@ -79,6 +79,9 @@ gLogPath := ""
 gHookCallback := 0      ; keep referenced or the hook dies
 gVDManager := 0
 gVDChecked := false
+gVDInternal := 0
+gVDAppViews := 0
+gVDInternalChecked := false
 gPending := []          ; deferred re-checks / re-asserts (watchdog queue)
 
 ; ---- live drag tracking (issues #2 and #3)

@@ -127,6 +127,9 @@ QuietAgentWindow(hwnd, mon) {
 ;   quiet proc:<name.exe> on|off
 ;   top|bottom|below|above|focus|snap <match>
 ;   group <match> [<match> ...]
+;   vdnew                      create a virtual desktop (no switch)
+;   vdmove <index> <match>     move matched window to desktop <index> (no switch)
+;   vdremove <index>           remove desktop <index> (refuses the current one)
 ; <match>: proc:<name.exe> | pid:<n> | title substring (legacy form)
 ParseAgentCommand(line) {
     line := Trim(line)
@@ -237,6 +240,48 @@ PollAgentCommands() {
         } else if (cmd = "snap") {
             for h in AgentMatchWindows(arg)
                 SnapWindow(h)
+        } else if (cmd = "vdnew") {
+            newId := VDCreateDesktop()
+            Log("agent vdnew: " (newId ? newId : "failed (internal VD API unavailable on this build)"))
+        } else if (cmd = "vdmove") {
+            ; vdmove <index> <match...>: send the window to that desktop
+            ; without switching the user there. Index is 0-based in
+            ; shell order (the order Task View shows).
+            parts := StrSplit(arg, " ", " `t")
+            if (parts.Length >= 2 && parts[1] ~= "^\d+$") {
+                idx := Integer(parts[1])
+                match := ""
+                Loop (parts.Length - 1)
+                    match .= (A_Index > 1 ? " " : "") . parts[A_Index + 1]
+                guids := VDInternalList()
+                if (idx < 0 || idx >= guids.Length) {
+                    Log("agent vdmove: bad desktop index " idx " (" guids.Length " desktops)")
+                } else {
+                    for h in AgentMatchWindows(match) {
+                        ok := VDMovetoDesktop(h, guids[idx + 1])
+                        Log("agent vdmove: window " h " -> desktop " idx " ok=" ok)
+                        break
+                    }
+                }
+            } else {
+                Log("agent vdmove needs: vdmove <index> <match>")
+            }
+        } else if (cmd = "vdremove") {
+            if (arg ~= "^\d+$") {
+                idx := Integer(arg)
+                guids := VDInternalList()
+                if (idx < 0 || idx >= guids.Length || guids.Length < 2) {
+                    Log("agent vdremove: bad desktop index " idx " (" guids.Length " desktops)")
+                } else if (guids[idx + 1] = VDCurrentDesktopId()) {
+                    ; Removing the visible desktop would switch the user.
+                    Log("agent vdremove: refusing to remove the current desktop")
+                } else {
+                    fb := (idx = 0) ? guids[2] : guids[1]
+                    Log("agent vdremove: desktop " idx " removed=" VDRemoveDesktop(guids[idx + 1], fb))
+                }
+            } else {
+                Log("agent vdremove needs: vdremove <index>")
+            }
         } else if (cmd = "group") {
             members := []
             Loop Parse, arg, " ", "`t" {
