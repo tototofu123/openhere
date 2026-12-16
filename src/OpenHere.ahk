@@ -99,6 +99,7 @@ gVDChecked := false     ; virtual-desktop COM creation attempted
 gVDInternal := 0        ; IVirtualDesktopManagerInternal COM ptr (0 = unavailable)
 gVDAppViews := 0        ; IApplicationViewCollection COM ptr
 gVDInternalChecked := false
+gEnumWindows := []      ; scratch buffer for Win32AllWindows enumeration
 gDestroyCallback := 0   ; same for the destroy hook
 gPending := []          ; deferred re-checks / re-asserts (watchdog queue)
 

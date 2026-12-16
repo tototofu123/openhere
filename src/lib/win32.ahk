@@ -133,6 +133,30 @@ SetWindowPosRect(hwnd, x, y, w, h, square := true) {
 Hex(v) => Format("0x{:X}", v)
 
 
+; All top-level windows, INCLUDING cloaked ones on other virtual
+; desktops. WinGetList() silently excludes cloaked windows, which
+; made agent matching blind to parked windows (verified: a window
+; moved to another desktop disappears from WinGetList but not from
+; EnumWindows, and IsWindowVisible still reports true for it).
+EnumCollectAppend(hwnd, lParam) {
+    global gEnumWindows
+    gEnumWindows.Push(hwnd)
+    return true
+}
+
+
+Win32AllWindows() {
+    global gEnumWindows
+    gEnumWindows := []
+    cb := CallbackCreate(EnumCollectAppend, "Fast")
+    DllCall("EnumWindows", "ptr", cb, "ptr", 0)
+    CallbackFree(cb)
+    result := gEnumWindows
+    gEnumWindows := []
+    return result
+}
+
+
 ; ------------------------------------------------------------
 ; Virtual desktops via the public IVirtualDesktopManager COM class.
 ; Fail-soft: every entry point degrades to "unknown" (-1 / "") when

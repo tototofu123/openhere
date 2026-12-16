@@ -71,6 +71,9 @@ Semantics agents must respect:
   UIA patterns, files/IPC) instead.
 - Windows on other desktops are invisible to placement: OpenHere
   excludes them from occupancy and never tiles, holds, or fights them.
+  Agent *matching* is the opposite: it enumerates every top-level
+  window including cloaked ones, so parked windows can be addressed
+  directly by `vdmove`/`group`/`snap` from the command file.
 - `vdremove` never removes the desktop the user is looking at. To
   clean up a demo desktop: move its windows home (or close them)
   first, then `vdremove` it. An empty non-current desktop can also be

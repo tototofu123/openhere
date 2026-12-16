@@ -99,6 +99,7 @@ gVDChecked := false     ; virtual-desktop COM creation attempted
 gVDInternal := 0        ; IVirtualDesktopManagerInternal COM ptr (0 = unavailable)
 gVDAppViews := 0        ; IApplicationViewCollection COM ptr
 gVDInternalChecked := false
+gEnumWindows := []      ; scratch buffer for Win32AllWindows enumeration
 gDestroyCallback := 0   ; same for the destroy hook
 gPending := []          ; deferred re-checks / re-asserts (watchdog queue)
 
@@ -591,6 +592,30 @@ SetWindowPosRect(hwnd, x, y, w, h, square := true) {
 
 
 Hex(v) => Format("0x{:X}", v)
+
+
+; All top-level windows, INCLUDING cloaked ones on other virtual
+; desktops. WinGetList() silently excludes cloaked windows, which
+; made agent matching blind to parked windows (verified: a window
+; moved to another desktop disappears from WinGetList but not from
+; EnumWindows, and IsWindowVisible still reports true for it).
+EnumCollectAppend(hwnd, lParam) {
+    global gEnumWindows
+    gEnumWindows.Push(hwnd)
+    return true
+}
+
+
+Win32AllWindows() {
+    global gEnumWindows
+    gEnumWindows := []
+    cb := CallbackCreate(EnumCollectAppend, "Fast")
+    DllCall("EnumWindows", "ptr", cb, "ptr", 0)
+    CallbackFree(cb)
+    result := gEnumWindows
+    gEnumWindows := []
+    return result
+}
 
 
 ; ------------------------------------------------------------
@@ -1755,7 +1780,9 @@ AgentMatchWindows(spec) {
     result := []
     if (spec = "")
         return result
-    for h in WinGetList() {
+    ; Win32AllWindows, not WinGetList: cloaked windows parked on other
+    ; virtual desktops must stay addressable by agents.
+    for h in Win32AllWindows() {
         if !DllCall("IsWindowVisible", "ptr", h, "int")
             continue
         try {
@@ -4641,7 +4668,7 @@ RestoreGroups() {
         used := Map()
         for mem in rg.members {
             found := 0
-            for h in WinGetList() {
+            for h in Win32AllWindows() {
                 if (used.Has(h) || !DllCall("IsWindow", "ptr", h))
                     continue
                 try {
@@ -4654,7 +4681,7 @@ RestoreGroups() {
             if !found {
                 ; pid changed across a reboot: unique title match only
                 cand := 0, count := 0
-                for h in WinGetList() {
+                for h in Win32AllWindows() {
                     if (used.Has(h) || !DllCall("IsWindow", "ptr", h))
                         continue
                     try {

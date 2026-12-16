@@ -159,7 +159,9 @@ AgentMatchWindows(spec) {
     result := []
     if (spec = "")
         return result
-    for h in WinGetList() {
+    ; Win32AllWindows, not WinGetList: cloaked windows parked on other
+    ; virtual desktops must stay addressable by agents.
+    for h in Win32AllWindows() {
         if !DllCall("IsWindowVisible", "ptr", h, "int")
             continue
         try {

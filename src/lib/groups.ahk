@@ -575,7 +575,7 @@ RestoreGroups() {
         used := Map()
         for mem in rg.members {
             found := 0
-            for h in WinGetList() {
+            for h in Win32AllWindows() {
                 if (used.Has(h) || !DllCall("IsWindow", "ptr", h))
                     continue
                 try {
@@ -588,7 +588,7 @@ RestoreGroups() {
             if !found {
                 ; pid changed across a reboot: unique title match only
                 cand := 0, count := 0
-                for h in WinGetList() {
+                for h in Win32AllWindows() {
                     if (used.Has(h) || !DllCall("IsWindow", "ptr", h))
                         continue
                     try {
