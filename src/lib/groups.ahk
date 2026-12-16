@@ -336,8 +336,12 @@ RenderBar(grp) {
     if (grp.active >= 1 && grp.active <= n)
         dg := WindowDesktopId(grp.members[grp.active])
     remoteDg := (dg != "" && dg != VDCurrentDesktopId()) ? dg : ""
+    grp.barRemote := (remoteDg != "")
+    ; WS_EX_LAYERED also keeps a window out of ApplicationViews
+    ; (verified), so the remote variant starts unlayered and gains
+    ; the layered style back only after the move below.
     if (remoteDg != "")
-        g := Gui("+AlwaysOnTop +E0x08000000", "OpenHere group")
+        g := Gui("+AlwaysOnTop", "OpenHere group")
     else
         g := Gui("-Caption +AlwaysOnTop +ToolWindow +E0x08000000")
     g.BackColor := "1B1B1B"
@@ -387,6 +391,8 @@ RenderBar(grp) {
             style := DllCall("GetWindowLongPtrW", "ptr", g.Hwnd, "int", -16, "ptr")
             DllCall("SetWindowLongPtrW", "ptr", g.Hwnd, "int", -16, "ptr",
                     style & ~(0x00C00000 | 0x00040000 | 0x00010000 | 0x00020000 | 0x00080000))
+            ex := DllCall("GetWindowLongPtrW", "ptr", g.Hwnd, "int", -20, "ptr")
+            DllCall("SetWindowLongPtrW", "ptr", g.Hwnd, "int", -20, "ptr", ex | 0x80000)
             DllCall("SetWindowPos", "ptr", g.Hwnd, "ptr", 0, "int", 0, "int", 0,
                     "int", 0, "int", 0, "uint", 0x37, "int")
         } else {
@@ -755,6 +761,12 @@ MaintainGroups() {
             for m in grp.members
                 if (m = fg)
                     vis := true
+        }
+        if (vis && grp.HasOwnProp("barRemote") && grp.barRemote && grp.gui
+            && grp.active >= 1 && grp.active <= grp.members.Length) {
+            spkDg := WindowDesktopId(grp.members[grp.active])
+            if (spkDg != "" && WindowDesktopId(grp.gui.Hwnd) != spkDg)
+                vis := false   ; bar not on the members' desktop yet: never show it here
         }
         if (vis && !grp.shown) {
             grp.gui.Show("NA")
